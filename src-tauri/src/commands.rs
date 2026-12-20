@@ -11,14 +11,30 @@ use studio_core::db::{CueInsertRow, StudioRepository};
 use studio_core::export::{
     DetectedEncoder, ExportRequest, detect_best_encoder, run_export_pipeline,
 };
-use studio_core::media::{clean_storage_junk as core_clean_storage_junk, probe_video};
+use studio_core::media::{
+    clean_storage_junk_protected as core_clean_storage_junk_protected, probe_video,
+};
 use studio_core::models::{
     CleanJunkResult, ExportFormat, ExportJob, ExportMode, ExportQuality, ExportedSubtitles,
     FontInfo, PipelineStatus, SubtitleCue, SubtitleStyle, SubtitleTextFormat, UpdateStylePatch,
     VideoProject,
 };
 use studio_core::whisper::{
-    WhisperModelInfo, download_model, is_vulkan_runtime_available, list_models,
+    WhisperModelInfo, delete_model as core_delete_model, download_model,
+    is_vulkan_runtime_available, list_models,
+};
+use studio_core::ai::{
+    AiSettings, AutoSuggestion, CatalogOption, LanguageCatalogEntry, LocalLlmServer,
+    ProviderStatusInfo, ProviderTestResult, delete_api_key as core_delete_api_key,
+    detect_local_llms as core_detect_local_llms, estimate_job as core_estimate_job,
+    list_providers_status, load_ai_settings, load_catalog, load_languages,
+    save_ai_settings as core_save_ai_settings, save_api_key as core_save_api_key,
+    suggest_setup, test_provider_connection,
+};
+use studio_core::cues::JobOutputFormat;
+use studio_core::jobs::{
+    CombineMode, InputSortOrder, Job, JobEstimate, JobInputSpec, JobSegment, JobSettings,
+    ScannedInput,
 };
 use subtitle_render::{
     StylePreset, builtin_presets, load_preset_json, render_frame, save_preset_json,
@@ -196,7 +212,8 @@ pub async fn clean_storage_junk(
     state: State<'_, AppState>,
 ) -> Result<CleanJunkResult, CommandError> {
     let projects = state.repo.list_projects()?;
-    core_clean_storage_junk(&state.paths, &projects).map_err(CommandError::from)
+    let protected = state.jobs.protected_temp_paths();
+    core_clean_storage_junk_protected(&state.paths, &projects, &protected).map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -683,6 +700,7 @@ pub async fn start_batch_folder(
     }
 
     let app_clone = app.clone();
+    let preferred = state.queue.preferred_model();
     let (items, merged_path) = run_batch_folder(
         &folder,
         timestamp_mode,
@@ -690,7 +708,7 @@ pub async fn start_batch_folder(
         &state.paths,
         &state.sidecars,
         std::sync::Arc::clone(&state.whisper),
-        Some("large-v3-turbo-q5_0"),
+        preferred.as_deref(),
         cancel,
         move |ev| {
             let _ = app_clone.emit("batch://progress", &ev);
@@ -712,4 +730,251 @@ pub async fn cancel_batch_folder(state: State<'_, AppState>) -> Result<(), Comma
         tok.cancel();
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Extract & Translate durable job commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn scan_job_inputs(
+    paths: Vec<String>,
+    include_subfolders: bool,
+    sort_order: InputSortOrder,
+    output_dir: Option<String>,
+) -> Result<Vec<ScannedInput>, CommandError> {
+    studio_core::jobs::JobManager::scan_inputs(
+        &paths,
+        include_subfolders,
+        sort_order,
+        output_dir.as_deref(),
+    )
+    .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn estimate_job(
+    settings: JobSettings,
+    total_size_bytes: u64,
+    file_count: usize,
+) -> Result<JobEstimate, CommandError> {
+    Ok(core_estimate_job(&settings, total_size_bytes, file_count))
+}
+
+#[tauri::command]
+pub async fn create_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: JobSettings,
+    inputs: Vec<JobInputSpec>,
+) -> Result<Job, CommandError> {
+    let app_clone = app.clone();
+    let emitter: studio_core::jobs::JobEmitter = std::sync::Arc::new(move |ev| {
+        let _ = app_clone.emit("job://update", &ev);
+    });
+    state
+        .jobs
+        .create_job(settings, inputs, emitter)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn list_jobs(state: State<'_, AppState>) -> Result<Vec<Job>, CommandError> {
+    state.repo.list_batch_jobs().map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn get_job(state: State<'_, AppState>, job_id: String) -> Result<Job, CommandError> {
+    state
+        .repo
+        .get_batch_job(&job_id)?
+        .ok_or_else(|| CommandError::NotFound(format!("job {job_id}")))
+}
+
+#[tauri::command]
+pub async fn pause_job(state: State<'_, AppState>, job_id: String) -> Result<(), CommandError> {
+    state.jobs.pause_job(&job_id).map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn resume_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<(), CommandError> {
+    let app_clone = app.clone();
+    let emitter: studio_core::jobs::JobEmitter = std::sync::Arc::new(move |ev| {
+        let _ = app_clone.emit("job://update", &ev);
+    });
+    state
+        .jobs
+        .resume_job(&job_id, emitter)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn cancel_job(state: State<'_, AppState>, job_id: String) -> Result<(), CommandError> {
+    state.jobs.cancel_job(&job_id).map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn delete_job(state: State<'_, AppState>, job_id: String) -> Result<(), CommandError> {
+    let _ = state.jobs.cancel_job(&job_id);
+    state
+        .repo
+        .delete_batch_job(&job_id)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn retry_job_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<Option<String>, CommandError> {
+    let app_clone = app.clone();
+    let emitter: studio_core::jobs::JobEmitter = std::sync::Arc::new(move |ev| {
+        let _ = app_clone.emit("job://update", &ev);
+    });
+    state
+        .jobs
+        .retry_item(&item_id, emitter)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn remove_job_item(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<(), CommandError> {
+    state
+        .repo
+        .remove_job_item(&item_id)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reexport_job(
+    state: State<'_, AppState>,
+    job_id: String,
+    formats: Vec<JobOutputFormat>,
+    combine_mode: CombineMode,
+    output_dir: Option<String>,
+) -> Result<Vec<String>, CommandError> {
+    state
+        .jobs
+        .reexport_job(&job_id, formats, combine_mode, output_dir.as_deref())
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn get_job_item_segments(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<Vec<JobSegment>, CommandError> {
+    state
+        .repo
+        .get_job_segments(&item_id)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn update_job_segment(
+    state: State<'_, AppState>,
+    segment_id: String,
+    track: String,
+    new_text: String,
+) -> Result<Option<String>, CommandError> {
+    state
+        .repo
+        .update_job_segment_text(&segment_id, &track, &new_text)
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn get_scheduler_status(state: State<'_, AppState>) -> Result<Option<String>, CommandError> {
+    Ok(state.scheduler.current_holder())
+}
+
+// ---------------------------------------------------------------------------
+// AI Settings, Providers, OS Credential Store & Model Library commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn get_ai_settings(state: State<'_, AppState>) -> Result<AiSettings, CommandError> {
+    Ok(load_ai_settings(&state.repo))
+}
+
+#[tauri::command]
+pub async fn save_ai_settings(
+    state: State<'_, AppState>,
+    settings: AiSettings,
+) -> Result<AiSettings, CommandError> {
+    core_save_ai_settings(&state.repo, &settings)?;
+    state
+        .queue
+        .set_preferred_model(Some(settings.subtitles_asr_model.clone()));
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn list_providers() -> Result<Vec<ProviderStatusInfo>, CommandError> {
+    Ok(list_providers_status())
+}
+
+#[tauri::command]
+pub async fn save_api_key(provider: String, api_key: String) -> Result<(), CommandError> {
+    core_save_api_key(&provider, &api_key).map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn delete_api_key(provider: String) -> Result<(), CommandError> {
+    core_delete_api_key(&provider).map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn test_api_key(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ProviderTestResult, CommandError> {
+    let settings = load_ai_settings(&state.repo);
+    let custom_base = settings.custom_openai_base_url.as_deref();
+    Ok(test_provider_connection(&provider, custom_base).await)
+}
+
+#[tauri::command]
+pub async fn detect_local_llms() -> Result<Vec<LocalLlmServer>, CommandError> {
+    Ok(core_detect_local_llms().await)
+}
+
+#[tauri::command]
+pub async fn get_ai_catalog() -> Result<Vec<CatalogOption>, CommandError> {
+    Ok(load_catalog())
+}
+
+#[tauri::command]
+pub async fn suggest_ai_setup(
+    state: State<'_, AppState>,
+) -> Result<AutoSuggestion, CommandError> {
+    let local_servers = core_detect_local_llms().await;
+    Ok(suggest_setup(&state.paths.models_dir, &local_servers))
+}
+
+#[tauri::command]
+pub async fn list_languages() -> Result<Vec<LanguageCatalogEntry>, CommandError> {
+    Ok(load_languages())
+}
+
+#[tauri::command]
+pub async fn delete_whisper_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<(), CommandError> {
+    core_delete_model(&state.paths.models_dir, &model_id).map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn open_path(path: String) -> Result<(), CommandError> {
+    tauri_plugin_opener::open_path(&path, None::<&str>)
+        .map_err(|e| CommandError::Core(e.to_string()))
 }
