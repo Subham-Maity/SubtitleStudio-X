@@ -55,52 +55,64 @@ pub struct LocalLlmServer {
 /// List all known providers with safe OS keyring status.
 #[must_use]
 pub fn list_providers_status() -> Vec<ProviderStatusInfo> {
+    struct Spec {
+        id: &'static str,
+        label: &'static str,
+        kind: &'static str,
+        supports_asr: bool,
+        supports_text: bool,
+        supports_one_shot: bool,
+        requires_key: bool,
+        default_base_url: Option<&'static str>,
+        default_asr_model: Option<&'static str>,
+        default_text_model: Option<&'static str>,
+        notes: &'static str,
+    }
+
     let store = secret_store_label().to_string();
-    let specs: Vec<(&str, &str, &str, bool, bool, bool, bool, Option<&str>, Option<&str>, Option<&str>, &str)> = vec![
-        ("local_whisper", "Local Whisper (whisper.cpp)", "local", true, false, false, false, None, Some("large-v3-turbo-q5_0"), None, "100% offline GPU/CPU speech recognition"),
-        ("local_translit", "Local Transliterator (Rule-based)", "local", false, true, false, false, None, None, Some("rule-based"), "Instant offline Devanagari → Roman Hinglish (no English translation)"),
-        ("ollama", "Ollama (Local Server)", "local_server", false, true, false, false, Some("http://localhost:11434/v1"), None, Some("qwen2.5:7b"), "Auto-detected on localhost:11434"),
-        ("lm_studio", "LM Studio (Local Server)", "local_server", false, true, false, false, Some("http://localhost:1234/v1"), None, Some("local-model"), "Auto-detected on localhost:1234"),
-        ("gemini", "Google Gemini", "cloud", true, true, true, true, Some("https://generativelanguage.googleapis.com"), Some("gemini-2.5-flash"), Some("gemini-2.5-flash-lite"), "Native text translate + one-shot audio Hinglish/English"),
-        ("groq", "Groq", "cloud", true, true, false, true, Some("https://api.groq.com/openai/v1"), Some("whisper-large-v3"), Some("llama-3.3-70b-versatile"), "Very fast Whisper-large-v3 ASR + Llama text"),
-        ("openai", "OpenAI", "cloud", true, true, false, true, Some("https://api.openai.com/v1"), Some("gpt-4o-transcribe"), Some("gpt-4o-mini"), "Whisper/GPT-4o ASR + GPT-4o mini translation"),
-        ("anthropic", "Anthropic Claude", "cloud", false, true, false, true, Some("https://api.anthropic.com"), None, Some("claude-3-5-haiku-latest"), "Text only (no audio input)"),
-        ("deepseek", "DeepSeek", "cloud", false, true, false, true, Some("https://api.deepseek.com/v1"), None, Some("deepseek-chat"), "Text only — very low cost"),
-        ("openrouter", "OpenRouter", "cloud", false, true, false, true, Some("https://openrouter.ai/api/v1"), None, Some("meta-llama/llama-3.3-70b-instruct:free"), "Access many models including rotating free tiers"),
-        ("custom_openai", "Custom OpenAI-Compatible", "cloud", false, true, false, false, None, None, Some("default"), "Requires user-confirmed https:// URL (or http://localhost)"),
+    let specs: &[Spec] = &[
+        Spec { id: "local_whisper", label: "Local Whisper (whisper.cpp)", kind: "local", supports_asr: true, supports_text: false, supports_one_shot: false, requires_key: false, default_base_url: None, default_asr_model: Some("large-v3-turbo-q5_0"), default_text_model: None, notes: "100% offline GPU/CPU speech recognition" },
+        Spec { id: "local_translit", label: "Local Transliterator (Rule-based)", kind: "local", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: false, default_base_url: None, default_asr_model: None, default_text_model: Some("rule-based"), notes: "Instant offline Devanagari → Roman Hinglish (no English translation)" },
+        Spec { id: "ollama", label: "Ollama (Local Server)", kind: "local_server", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: false, default_base_url: Some("http://localhost:11434/v1"), default_asr_model: None, default_text_model: Some("qwen2.5:7b"), notes: "Auto-detected on localhost:11434" },
+        Spec { id: "lm_studio", label: "LM Studio (Local Server)", kind: "local_server", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: false, default_base_url: Some("http://localhost:1234/v1"), default_asr_model: None, default_text_model: Some("local-model"), notes: "Auto-detected on localhost:1234" },
+        Spec { id: "gemini", label: "Google Gemini", kind: "cloud", supports_asr: true, supports_text: true, supports_one_shot: true, requires_key: true, default_base_url: Some("https://generativelanguage.googleapis.com"), default_asr_model: Some("gemini-2.5-flash"), default_text_model: Some("gemini-2.5-flash-lite"), notes: "Native text translate + one-shot audio Hinglish/English" },
+        Spec { id: "groq", label: "Groq", kind: "cloud", supports_asr: true, supports_text: true, supports_one_shot: false, requires_key: true, default_base_url: Some("https://api.groq.com/openai/v1"), default_asr_model: Some("whisper-large-v3"), default_text_model: Some("llama-3.3-70b-versatile"), notes: "Very fast Whisper-large-v3 ASR + Llama text" },
+        Spec { id: "openai", label: "OpenAI", kind: "cloud", supports_asr: true, supports_text: true, supports_one_shot: false, requires_key: true, default_base_url: Some("https://api.openai.com/v1"), default_asr_model: Some("gpt-4o-transcribe"), default_text_model: Some("gpt-4o-mini"), notes: "Whisper/GPT-4o ASR + GPT-4o mini translation" },
+        Spec { id: "anthropic", label: "Anthropic Claude", kind: "cloud", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: true, default_base_url: Some("https://api.anthropic.com"), default_asr_model: None, default_text_model: Some("claude-3-5-haiku-latest"), notes: "Text only (no audio input)" },
+        Spec { id: "deepseek", label: "DeepSeek", kind: "cloud", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: true, default_base_url: Some("https://api.deepseek.com/v1"), default_asr_model: None, default_text_model: Some("deepseek-chat"), notes: "Text only — very low cost" },
+        Spec { id: "openrouter", label: "OpenRouter", kind: "cloud", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: true, default_base_url: Some("https://openrouter.ai/api/v1"), default_asr_model: None, default_text_model: Some("meta-llama/llama-3.3-70b-instruct:free"), notes: "Access many models including rotating free tiers" },
+        Spec { id: "custom_openai", label: "Custom OpenAI-Compatible", kind: "cloud", supports_asr: false, supports_text: true, supports_one_shot: false, requires_key: false, default_base_url: None, default_asr_model: None, default_text_model: Some("default"), notes: "Requires user-confirmed https:// URL (or http://localhost)" },
     ];
 
     specs
-        .into_iter()
-        .map(
-            |(id, label, kind, s_asr, s_txt, s_one, req_key, base, d_asr, d_txt, notes)| {
-                let ks = if req_key {
-                    key_status(id)
-                } else {
-                    crate::ai::secrets::KeyStatus {
-                        configured: true,
-                        last4: None,
-                        store_label: store.clone(),
-                    }
-                };
-                ProviderStatusInfo {
-                    id: id.to_string(),
-                    label: label.to_string(),
-                    kind: kind.to_string(),
-                    supports_asr: s_asr,
-                    supports_text: s_txt,
-                    supports_one_shot: s_one,
-                    requires_key: req_key,
-                    configured: ks.configured,
-                    last4: ks.last4,
+        .iter()
+        .map(|s| {
+            let ks = if s.requires_key {
+                key_status(s.id)
+            } else {
+                crate::ai::secrets::KeyStatus {
+                    configured: true,
+                    last4: None,
                     store_label: store.clone(),
-                    default_base_url: base.map(ToOwned::to_owned),
-                    default_asr_model: d_asr.map(ToOwned::to_owned),
-                    default_text_model: d_txt.map(ToOwned::to_owned),
-                    notes: notes.to_string(),
                 }
-            },
-        )
+            };
+            ProviderStatusInfo {
+                id: s.id.to_string(),
+                label: s.label.to_string(),
+                kind: s.kind.to_string(),
+                supports_asr: s.supports_asr,
+                supports_text: s.supports_text,
+                supports_one_shot: s.supports_one_shot,
+                requires_key: s.requires_key,
+                configured: ks.configured,
+                last4: ks.last4,
+                store_label: store.clone(),
+                default_base_url: s.default_base_url.map(ToOwned::to_owned),
+                default_asr_model: s.default_asr_model.map(ToOwned::to_owned),
+                default_text_model: s.default_text_model.map(ToOwned::to_owned),
+                notes: s.notes.to_string(),
+            }
+        })
         .collect()
 }
 

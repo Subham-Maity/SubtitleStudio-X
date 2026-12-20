@@ -160,7 +160,7 @@ pub fn detect_speech_regions(pcm: &[f32], cfg: VadConfig) -> Vec<SpeechRegion> {
         } else {
             0.0
         };
-        let voiced_like = zcr >= 0.008 && zcr <= 0.42 && ratio >= 0.08 && ratio <= 1.35;
+        let voiced_like = (0.008..=0.42).contains(&zcr) && (0.08..=1.35).contains(&ratio);
         is_speech.push(rms >= threshold && voiced_like);
     }
 
@@ -330,8 +330,8 @@ mod tests {
 
         let regions = detect_speech_regions(&pcm, VadConfig::default());
         assert_eq!(regions.len(), 1);
-        assert!(regions[0].start_ms >= 1500 && regions[0].start_ms <= 2200);
-        assert!(regions[0].end_ms >= 3800 && regions[0].end_ms <= 4500);
+        assert!((1500..=2200).contains(&regions[0].start_ms));
+        assert!((3800..=4500).contains(&regions[0].end_ms));
     }
 }
 

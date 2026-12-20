@@ -33,12 +33,10 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native"] }
+whisper-rs = { version = "0.16.0", default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 whisper-rs = { version = "0.16.0", default-features = false, features = ["vulkan"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-whisper-rs = { version = "0.16.0", default-features = false, features = ["metal"] }
