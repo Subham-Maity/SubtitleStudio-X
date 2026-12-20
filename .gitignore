@@ -11,10 +11,12 @@
 
 # Workspace planning & agent scratch files
 /.agent/
+/.claude/
 /RULE.md
 /plan.md
 /task.md
 /Temp/
+/temp/
 
 # User media, runtime storage & logs
 /storage/
