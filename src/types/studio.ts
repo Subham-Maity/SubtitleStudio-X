@@ -223,6 +223,7 @@ export interface ExportedSubtitles {
 export interface WhisperModelInfo {
   id: string;
   label: string;
+  kind: string;
   fileName: string;
   downloadUrl: string;
   approxSizeMb: number;
@@ -230,6 +231,7 @@ export interface WhisperModelInfo {
   localPath: string;
   sizeBytes: number;
   vramNote: string;
+  minSizeBytes: number;
 }
 
 export interface ModelDownloadProgress {
@@ -353,3 +355,290 @@ export const LANGUAGE_OPTIONS: ReadonlyArray<{
   { code: "es", name: "Spanish (es)", desc: "Spanish language" },
   { code: "fr", name: "French (fr)", desc: "French language" },
 ];
+
+// ---------------------------------------------------------------------------
+// Extract & Translate Jobs, AI Providers & Settings types
+// ---------------------------------------------------------------------------
+
+export type SettingsTab = "subtitles" | "batch" | "models" | "keys";
+export type VadSensitivity = "low" | "medium" | "high";
+export type JobOutputFormat = "srt" | "vtt" | "ass" | "txt_timed" | "txt_clean" | "json";
+export type TimestampStyle = "full_ms" | "short_mm_ss" | "none";
+export type CombineMode = "separate" | "merged" | "both";
+export type OutputTrack = "original" | "en_simple" | "en_faithful" | "hinglish";
+export type ProcessingPreset =
+  | "fast"
+  | "balanced"
+  | "max_accuracy"
+  | "all_offline"
+  | "cheapest_cloud";
+export type TranslationStyle = "simple" | "natural" | "literal";
+export type InputSortOrder = "name" | "date" | "size";
+export type JobStatus = "queued" | "running" | "paused" | "completed" | "cancelled" | "failed";
+export type JobItemStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "skipped"
+  | "failed"
+  | "paused"
+  | "cancelled";
+export type JobItemStage =
+  | "queued"
+  | "waiting_for_gpu"
+  | "probing"
+  | "extracting_audio"
+  | "detecting_speech"
+  | "detecting_language"
+  | "transcribing"
+  | "translating"
+  | "writing"
+  | "done"
+  | "skipped"
+  | "failed"
+  | "paused"
+  | "cancelled";
+
+export interface SegmenterOptions {
+  maxCharsPerLine: number;
+  maxLines: number;
+  maxDurationMs: number;
+  minGapMs: number;
+  pauseBreakMs: number;
+  tailPaddingMs: number;
+}
+
+export interface JobSettings {
+  preset: ProcessingPreset;
+  sourceRoot: string | null;
+  outputDir: string;
+  includeSubfolders: boolean;
+  skipAlreadyDone: boolean;
+  forceReprocess: boolean;
+  retryFailedOnly: boolean;
+  sortOrder: InputSortOrder;
+  skipFirstSec: number;
+  sourceLanguage: string;
+  expectedLanguage: string;
+  outputTracks: OutputTrack[];
+  translationStyle: TranslationStyle;
+  keepEnglishWords: boolean;
+  glossary: string;
+  musicFilter: boolean;
+  vadSensitivity: VadSensitivity;
+  heavyMusicIsolation: boolean;
+  asrProvider: string;
+  asrModel: string;
+  textProvider: string;
+  textModel: string;
+  fallbackTextProvider: string | null;
+  fallbackTextModel: string | null;
+  maxParallelTranslations: number;
+  useTranslationCache: boolean;
+  neverSendAudioToCloud: boolean;
+  formats: JobOutputFormat[];
+  combineMode: CombineMode;
+  timestampStyle: TimestampStyle;
+  namingTemplate: string;
+  segmenter: SegmenterOptions;
+  alsoCreateProjects: boolean;
+}
+
+export interface JobInputSpec {
+  filePath: string;
+  trimStartMs: number | null;
+  trimEndMs: number | null;
+}
+
+export interface JobSegment {
+  id: string;
+  jobItemId: string;
+  segOrder: number;
+  startMs: number;
+  endMs: number;
+  origText: string;
+  enText: string | null;
+  enFaithfulText: string | null;
+  hinglishText: string | null;
+  noSpeechProb: number;
+}
+
+export interface JobItem {
+  id: string;
+  jobId: string;
+  itemOrder: number;
+  filePath: string;
+  filename: string;
+  safeStem: string;
+  sizeBytes: number;
+  durationMs: number;
+  speechMs: number;
+  trimStartMs: number | null;
+  trimEndMs: number | null;
+  status: JobItemStatus;
+  stage: JobItemStage;
+  stageLabel: string;
+  progressPct: number;
+  detectedLanguage: string | null;
+  langConfidence: number | null;
+  modelUsed: string | null;
+  translateProviderUsed: string | null;
+  skipReason: string | null;
+  errorMessage: string | null;
+  retryable: boolean;
+  cueCount: number;
+  wordCount: number;
+  etaMs: number | null;
+  outputFiles: string[];
+  updatedAt: string;
+}
+
+export interface Job {
+  id: string;
+  status: JobStatus;
+  settings: JobSettings;
+  totalItems: number;
+  doneCount: number;
+  skippedCount: number;
+  failedCount: number;
+  overallPct: number;
+  elapsedMs: number;
+  etaMs: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: JobItem[];
+  mergedOutputs: string[];
+}
+
+export interface JobUpdateEvent {
+  jobId: string;
+  status: JobStatus;
+  doneCount: number;
+  skippedCount: number;
+  failedCount: number;
+  totalItems: number;
+  overallPct: number;
+  elapsedMs: number;
+  etaMs: number | null;
+  activeItemId: string | null;
+  item: JobItem | null;
+  mergedOutputs: string[];
+  finished: boolean;
+  summaryMessage: string | null;
+}
+
+export interface ScannedInput {
+  filePath: string;
+  filename: string;
+  sizeBytes: number;
+  modifiedEpochMs: number;
+  extension: string;
+  alreadyDone: boolean;
+}
+
+export interface JobEstimate {
+  fileCount: number;
+  estSpeechMinutes: number;
+  estTokens: number;
+  estDurationSec: number;
+  estCostUsd: number;
+  asrSummary: string;
+  translateSummary: string;
+  notes: string[];
+}
+
+export interface AiSettings {
+  subtitlesAsrProvider: string;
+  subtitlesAsrModel: string;
+  subtitlesLanguage: string;
+  preferGpu: boolean;
+  batchAsrProvider: string;
+  batchAsrModel: string;
+  batchTextProvider: string;
+  batchTextModel: string;
+  batchFallbackTextProvider: string | null;
+  batchFallbackTextModel: string | null;
+  batchConcurrency: number;
+  useTranslationCache: boolean;
+  neverSendAudioToCloud: boolean;
+  customOpenaiBaseUrl: string | null;
+  customBaseUrlApproved: boolean;
+  defaultOutputSubfolder: string;
+  recentFolders: string[];
+}
+
+export interface ProviderStatusInfo {
+  id: string;
+  label: string;
+  kind: string;
+  supportsAsr: boolean;
+  supportsText: boolean;
+  supportsOneShot: boolean;
+  requiresKey: boolean;
+  configured: boolean;
+  last4: string | null;
+  storeLabel: string;
+  defaultBaseUrl: string | null;
+  defaultAsrModel: string | null;
+  defaultTextModel: string | null;
+  notes: string;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  message: string;
+}
+
+export interface LocalLlmServer {
+  provider: string;
+  baseUrl: string;
+  running: boolean;
+  models: string[];
+}
+
+export interface CatalogOption {
+  id: string;
+  provider: string;
+  model: string;
+  label: string;
+  slot: "asr" | "text";
+  hindiAccuracy: number;
+  speedLabel: string;
+  costPerHourLabel: string;
+  estCostPerHourUsd: number;
+  estRtfGpu: number;
+  estRtfCpu: number;
+  privacy: string;
+  requires: string;
+  isCloud: boolean;
+  supportsAudio: boolean;
+  supportsTranslate: boolean;
+  notes: string;
+}
+
+export interface AutoSuggestion {
+  title: string;
+  reason: string;
+  asrProvider: string;
+  asrModel: string;
+  textProvider: string;
+  textModel: string;
+  estCostPerHourUsd: number;
+  offlineAltTitle: string;
+  offlineAltAsrModel: string;
+  offlineAltTextProvider: string;
+  offlineAltTextModel: string;
+}
+
+export interface LanguageCatalogEntry {
+  code: string;
+  name: string;
+  whisperCode: string | null;
+  script: string;
+  asrPrompt?: string | null;
+  transliteration?: string | null;
+  testedQuality: string;
+}

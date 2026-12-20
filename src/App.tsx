@@ -3,15 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { Cpu, Film, FolderOpen, Layers, Sparkles, Subtitles } from "lucide-react";
-import { healthCheck, revealInExplorer } from "@/lib/tauri";
+import { Film, FolderOpen, Layers, Loader2, Settings2, Sparkles, Subtitles } from "lucide-react";
+import { toast } from "sonner";
+import { getAiSettings, healthCheck, revealInExplorer } from "@/lib/tauri";
+import type { JobUpdateEvent } from "@/types/studio";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/card";
 import { HomeView } from "@/components/HomeView";
 import { EditorView } from "@/components/EditorView";
 import { BatchView } from "@/components/BatchView";
-import { ModelsModal } from "@/components/ModelsModal";
+import { SettingsModal } from "@/components/SettingsModal";
 
 const GITHUB_PROFILE_URL = "https://github.com/Subham-Maity";
 const INSTAGRAM_PROFILE_URL = "https://www.instagram.com/subham_xam/";
@@ -26,21 +28,52 @@ async function openExternalProfile(url: string) {
 
 export function App() {
   const queryClient = useQueryClient();
-  const { route, setRoute, modelsModalOpen, setModelsModalOpen } = useAppStore();
+  const {
+    route,
+    setRoute,
+    modelsModalOpen,
+    setModelsModalOpen,
+    openSettings,
+    activeJobProgress,
+    setActiveJobProgress,
+    setActiveJobId,
+  } = useAppStore();
 
   const { data: health } = useQuery({
     queryKey: ["health"],
     queryFn: healthCheck,
   });
 
+  const { data: aiSettings } = useQuery({
+    queryKey: ["ai-settings"],
+    queryFn: getAiSettings,
+  });
+
   useEffect(() => {
     const unlistenFonts = listen("fonts://updated", () => {
       void queryClient.invalidateQueries({ queryKey: ["fonts"] });
     });
+    const unlistenJob = listen<JobUpdateEvent>("job://update", (ev) => {
+      const p = ev.payload;
+      setActiveJobProgress(p);
+      setActiveJobId(p.jobId);
+      if (p.finished && p.summaryMessage) {
+        toast.success(p.summaryMessage);
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          new Notification("SubtitleStudio X", { body: p.summaryMessage });
+        }
+      }
+    });
     return () => {
       void unlistenFonts.then((fn) => fn());
+      void unlistenJob.then((fn) => fn());
     };
-  }, [queryClient]);
+  }, [queryClient, setActiveJobProgress, setActiveJobId]);
+
+  const showMiniJobChip =
+    route.view !== "batch" &&
+    activeJobProgress &&
+    (activeJobProgress.status === "running" || activeJobProgress.status === "queued");
 
   return (
     <MotionConfig reducedMotion="user">
@@ -59,7 +92,7 @@ export function App() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-sm font-bold tracking-tight text-white">SubtitleStudio X</h1>
-                <Badge variant="default">v{health?.version ?? "0.1.0"}</Badge>
+                <Badge variant="default">v{health?.version ?? "0.1.2"}</Badge>
                 {health && (
                   <Badge variant={health.vulkanAvailable ? "success" : "warning"}>
                     {health.vulkanAvailable ? "GPU Active" : "CPU Mode"}
@@ -73,6 +106,20 @@ export function App() {
           </motion.div>
 
           <nav className="flex items-center gap-2 flex-wrap justify-end">
+            {showMiniJobChip && activeJobProgress && (
+              <button
+                type="button"
+                onClick={() => setRoute({ view: "batch" })}
+                className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/40 bg-indigo-950/50 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:text-white cursor-pointer"
+              >
+                <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />
+                <span>
+                  Batch {activeJobProgress.doneCount}/{activeJobProgress.totalItems} (
+                  {activeJobProgress.overallPct}%)
+                </span>
+              </button>
+            )}
+
             <motion.div
               whileHover={{ scale: 1.02 }}
               transition={{ type: "spring", stiffness: 340, damping: 26 }}
@@ -119,7 +166,7 @@ export function App() {
               {(
                 [
                   { id: "home", label: "Projects", icon: Film },
-                  { id: "batch", label: "Batch Translate", icon: Layers },
+                  { id: "batch", label: "Extract & Translate", icon: Layers },
                 ] as const
               ).map((item) => {
                 const active = route.view === item.id;
@@ -147,9 +194,18 @@ export function App() {
               })}
             </div>
 
-            <Button variant="secondary" size="sm" onClick={() => setModelsModalOpen(true)}>
-              <Cpu className="h-3.5 w-3.5 text-indigo-400" />
-              AI Models
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => openSettings(route.view === "batch" ? "batch" : "subtitles")}
+              title={
+                aiSettings
+                  ? `Subtitles: ${aiSettings.subtitlesAsrModel} · Batch: ${aiSettings.batchAsrModel} + ${aiSettings.batchTextProvider}`
+                  : "Settings → AI"
+              }
+            >
+              <Settings2 className="h-3.5 w-3.5 text-indigo-400" />
+              Settings &rarr; AI
             </Button>
             {health?.userFontsDir && (
               <Button
@@ -181,7 +237,7 @@ export function App() {
           </AnimatePresence>
         </main>
 
-        <ModelsModal open={modelsModalOpen} onClose={() => setModelsModalOpen(false)} />
+        <SettingsModal open={modelsModalOpen} onClose={() => setModelsModalOpen(false)} />
       </div>
     </MotionConfig>
   );

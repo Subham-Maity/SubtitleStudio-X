@@ -1,9 +1,13 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
+  AiSettings,
+  AutoSuggestion,
   BatchFolderResult,
   BatchIndexItem,
   BatchTimestampMode,
+  CatalogOption,
   CleanJunkResult,
+  CombineMode,
   DetectedEncoder,
   ExportedSubtitles,
   ExportFormat,
@@ -12,6 +16,18 @@ import type {
   ExportQuality,
   FontInfo,
   HealthStatus,
+  InputSortOrder,
+  Job,
+  JobEstimate,
+  JobInputSpec,
+  JobOutputFormat,
+  JobSegment,
+  JobSettings,
+  LanguageCatalogEntry,
+  LocalLlmServer,
+  ProviderStatusInfo,
+  ProviderTestResult,
+  ScannedInput,
   StylePreset,
   SubtitleCue,
   SubtitleStyle,
@@ -241,4 +257,139 @@ export async function startBatchFolder(
 
 export async function cancelBatchFolder(): Promise<void> {
   return invoke<void>("cancel_batch_folder");
+}
+
+// ---------------------------------------------------------------------------
+// Extract & Translate durable job IPC wrappers
+// ---------------------------------------------------------------------------
+
+export async function deleteWhisperModel(modelId: string): Promise<void> {
+  return invoke<void>("delete_whisper_model", { modelId });
+}
+
+export async function openPath(path: string): Promise<void> {
+  return invoke<void>("open_path", { path });
+}
+
+export async function scanJobInputs(
+  paths: string[],
+  includeSubfolders: boolean,
+  sortOrder: InputSortOrder,
+  outputDir: string | null = null,
+): Promise<ScannedInput[]> {
+  return invoke<ScannedInput[]>("scan_job_inputs", {
+    paths,
+    includeSubfolders,
+    sortOrder,
+    outputDir,
+  });
+}
+
+export async function estimateJob(
+  settings: JobSettings,
+  totalSizeBytes: number,
+  fileCount: number,
+): Promise<JobEstimate> {
+  return invoke<JobEstimate>("estimate_job", { settings, totalSizeBytes, fileCount });
+}
+
+export async function createJob(settings: JobSettings, inputs: JobInputSpec[]): Promise<Job> {
+  return invoke<Job>("create_job", { settings, inputs });
+}
+
+export async function listJobs(): Promise<Job[]> {
+  return invoke<Job[]>("list_jobs");
+}
+
+export async function getJob(jobId: string): Promise<Job> {
+  return invoke<Job>("get_job", { jobId });
+}
+
+export async function pauseJob(jobId: string): Promise<void> {
+  return invoke<void>("pause_job", { jobId });
+}
+
+export async function resumeJob(jobId: string): Promise<void> {
+  return invoke<void>("resume_job", { jobId });
+}
+
+export async function cancelJob(jobId: string): Promise<void> {
+  return invoke<void>("cancel_job", { jobId });
+}
+
+export async function deleteJob(jobId: string): Promise<void> {
+  return invoke<void>("delete_job", { jobId });
+}
+
+export async function retryJobItem(itemId: string): Promise<string | null> {
+  return invoke<string | null>("retry_job_item", { itemId });
+}
+
+export async function removeJobItem(itemId: string): Promise<void> {
+  return invoke<void>("remove_job_item", { itemId });
+}
+
+export async function reexportJob(
+  jobId: string,
+  formats: JobOutputFormat[],
+  combineMode: CombineMode,
+  outputDir: string | null = null,
+): Promise<string[]> {
+  return invoke<string[]>("reexport_job", { jobId, formats, combineMode, outputDir });
+}
+
+export async function getJobItemSegments(itemId: string): Promise<JobSegment[]> {
+  return invoke<JobSegment[]>("get_job_item_segments", { itemId });
+}
+
+export async function updateJobSegment(
+  segmentId: string,
+  track: string,
+  newText: string,
+): Promise<string | null> {
+  return invoke<string | null>("update_job_segment", { segmentId, track, newText });
+}
+
+export async function getSchedulerStatus(): Promise<string | null> {
+  return invoke<string | null>("get_scheduler_status");
+}
+
+export async function getAiSettings(): Promise<AiSettings> {
+  return invoke<AiSettings>("get_ai_settings");
+}
+
+export async function saveAiSettings(settings: AiSettings): Promise<AiSettings> {
+  return invoke<AiSettings>("save_ai_settings", { settings });
+}
+
+export async function listProviders(): Promise<ProviderStatusInfo[]> {
+  return invoke<ProviderStatusInfo[]>("list_providers");
+}
+
+export async function saveApiKey(provider: string, apiKey: string): Promise<void> {
+  return invoke<void>("save_api_key", { provider, apiKey });
+}
+
+export async function deleteApiKey(provider: string): Promise<void> {
+  return invoke<void>("delete_api_key", { provider });
+}
+
+export async function testApiKey(provider: string): Promise<ProviderTestResult> {
+  return invoke<ProviderTestResult>("test_api_key", { provider });
+}
+
+export async function detectLocalLlms(): Promise<LocalLlmServer[]> {
+  return invoke<LocalLlmServer[]>("detect_local_llms");
+}
+
+export async function getAiCatalog(): Promise<CatalogOption[]> {
+  return invoke<CatalogOption[]>("get_ai_catalog");
+}
+
+export async function suggestAiSetup(): Promise<AutoSuggestion> {
+  return invoke<AutoSuggestion>("suggest_ai_setup");
+}
+
+export async function listLanguages(): Promise<LanguageCatalogEntry[]> {
+  return invoke<LanguageCatalogEntry[]>("list_languages");
 }
