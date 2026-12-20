@@ -112,7 +112,7 @@ pub fn redact_secrets(raw: &str) -> String {
         while let Some(rel) = out[start_search..].find(marker) {
             let val_start = start_search + rel + marker.len();
             let val_end = out[val_start..]
-                .find(|c: char| matches!(c, '&' | ' ' | '"' | '\'' | '\n' | '\r' | ','))
+                .find(['&', ' ', '"', '\'', '\n', '\r', ','])
                 .map(|o| val_start + o)
                 .unwrap_or(out.len());
             if val_end > val_start {

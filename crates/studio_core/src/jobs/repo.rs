@@ -11,6 +11,9 @@ use crate::jobs::types::{
     Job, JobItem, JobItemStage, JobItemStatus, JobSegment, JobSettings, JobStatus,
 };
 
+/// Initial row tuple `(file_path, filename, safe_stem, size_bytes, trim_start_ms, trim_end_ms)`.
+pub type InitialJobItemRow = (String, String, String, u64, Option<i64>, Option<i64>);
+
 impl SqliteStudioRepository {
     /// Create Extract & Translate tables if they do not exist (idempotent migration).
     pub fn migrate_jobs_schema(&self) -> Result<(), CoreError> {
@@ -94,7 +97,7 @@ impl SqliteStudioRepository {
     pub fn create_batch_job(
         &self,
         settings: &JobSettings,
-        initial_items: &[(String, String, String, u64, Option<i64>, Option<i64>)],
+        initial_items: &[InitialJobItemRow],
     ) -> Result<Job, CoreError> {
         let mut conn = self.lock_conn_pub()?;
         let tx = conn.transaction()?;

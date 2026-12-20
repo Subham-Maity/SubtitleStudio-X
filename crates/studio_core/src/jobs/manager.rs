@@ -153,9 +153,9 @@ impl JobManager {
             .collect();
 
         match sort_order {
-            InputSortOrder::Name => rows.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase())),
-            InputSortOrder::Date => rows.sort_by(|a, b| b.modified_epoch_ms.cmp(&a.modified_epoch_ms)),
-            InputSortOrder::Size => rows.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes)),
+            InputSortOrder::Name => rows.sort_by_key(|a| a.filename.to_lowercase()),
+            InputSortOrder::Date => rows.sort_by_key(|a| std::cmp::Reverse(a.modified_epoch_ms)),
+            InputSortOrder::Size => rows.sort_by_key(|a| std::cmp::Reverse(a.size_bytes)),
         }
 
         Ok(rows)
@@ -207,7 +207,7 @@ impl JobManager {
         let input_paths: Vec<PathBuf> = inputs.iter().map(|i| PathBuf::from(&i.file_path)).collect();
         let stems = compute_collision_safe_stems(&input_paths);
 
-        let initial_rows: Vec<(String, String, String, u64, Option<i64>, Option<i64>)> = inputs
+        let initial_rows: Vec<crate::jobs::repo::InitialJobItemRow> = inputs
             .into_iter()
             .map(|spec| {
                 let p = PathBuf::from(&spec.file_path);
