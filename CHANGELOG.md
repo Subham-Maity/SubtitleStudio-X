@@ -2,6 +2,15 @@
 
 All notable changes to **SubtitleStudio X** are documented in this file.
 
+## [0.2.0] - 2026-12-20
+
+### What's New in v0.2.0
+- **Unified Extract & Translate Workspace:** Replaced separate multi-clip and folder tabs with one durable SQLite-backed job engine (`jobs`, `job_items`, `job_segments`, `translation_cache`) supporting pause, resume, cancel, retry, re-export without re-transcription, and live progress surviving tab switches and restarts.
+- **Audio Cleanup, VAD & Hallucination Guards:** Added FFmpeg music-reduction pre-filtering (`highpass`/`lowpass`/`afftdn`/`dynaudnorm`), built-in adaptive speech VAD, multi-window language voting, Whisper decoding guards (`suppress_nst`, thresholds, temperature fallback), n-gram repetition loop collapsing, and truthful `Skipped` status for silent/no-audio clips.
+- **Sentence-Aware Segmentation & Multi-Format Export:** Added deterministic sentence-aware cue segmentation and writers for `.srt`, `.vtt`, `.ass`, `.txt` (timed/clean), and `.json` with collision-safe stems, merged masters, and `<output>/.ssx-manifest.json`.
+- **Local & Cloud AI Providers + OS Keyring Security:** Added provider catalog, 20-language registry, auto-suggest, pre-flight cost/ETA estimates, OpenAI-compatible/Gemini/Anthropic/Groq/Ollama/LM Studio adapters, JSON batch translation with SHA-256 caching, deterministic Devanagari-to-Roman Hinglish fallback, OS credential store (`keyring`) secret handling with redaction, and tightened Tauri CSP.
+- **Settings → AI & Preview Drawer:** Split AI configuration across **Subtitles**, **Extract & Translate**, **Model Library** (including `large-v3`, `medium`, and `silero-vad`), and **API Keys**, plus an in-app synced video preview drawer with track switching and inline segment editing.
+
 ## [0.1.2] - 2026-11-26
 
 ### What's New in v0.1.2
