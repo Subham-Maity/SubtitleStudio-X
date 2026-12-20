@@ -225,6 +225,26 @@ npx @tauri-apps/cli build
 
 ---
 
+## <img src="assets/icons/stethoscope.svg" width="22" height="22" align="absmiddle" alt="" /> Languages, Providers & Privacy
+
+### Supported Languages
+- **Primary, tested:** Hindi (Devanagari), Hinglish (code-mixed, Roman script), English.
+- **Supported by Whisper (99 languages):** transcription works across major European, East Asian, Arabic, and Indic languages (`bn`, `ta`, `te`, `mr`, `gu`, `ur`, `pa` — best quality on `large-v3`).
+- **Translation targets:** handled by a separate text step (LLM or local Ollama/LM Studio) rather than Whisper's built-in `turbo` translate mode, yielding cleaner English and Roman Hinglish output.
+- **Adding a language:** add an entry to [`crates/studio_core/src/ai/languages.json`](crates/studio_core/src/ai/languages.json) with `{ code, name, whisperCode, script, asrPrompt?, transliteration?, testedQuality }`. No Rust changes are needed unless a new transliteration scheme is required in `studio_core::text::translit`.
+
+### Local & Cloud AI Providers
+- **Speech → Text (ASR):** Local `whisper.cpp` GGML (`base`, `small`, `medium`, `large-v3-turbo-q5_0`, `large-v3-turbo`, `large-v3`), Groq Whisper-large-v3, OpenAI `gpt-4o-transcribe`, or Gemini Flash one-shot audio.
+- **Text → Text (Translate / Hinglish):** Local rule-based transliterator, Ollama / LM Studio (`localhost:11434` / `:1234`), Gemini Flash-Lite, DeepSeek Chat, OpenAI GPT-4o mini, Anthropic Claude Haiku, OpenRouter free models, or any confirmed OpenAI-compatible `https://` endpoint.
+- **Indicative comparison table:** stored in [`crates/studio_core/src/ai/catalog.json`](crates/studio_core/src/ai/catalog.json) and surfaced in-app via the provider **`i`** popover.
+
+### API Key Security & Privacy
+- API keys are stored exclusively in the **OS credential store** (Windows Credential Manager / macOS Keychain / Linux Secret Service) via `keyring` — never in SQLite, `localStorage`, `.ssx-manifest.json`, logs, or exports.
+- Requests execute strictly inside Rust with secret redaction on errors and a tightened Tauri CSP.
+- Enable **Never send audio to the cloud** in **Settings → AI → Extract & Translate** to enforce local-only audio processing.
+
+---
+
 ## <img src="assets/icons/stethoscope.svg" width="22" height="22" align="absmiddle" alt="" /> Troubleshooting
 
 - **Windows SmartScreen / Defender Warning:** Open-source binaries are built publicly on GitHub Actions without a commercial EV code-signing certificate. Click **More info → Run anyway** on first launch.
