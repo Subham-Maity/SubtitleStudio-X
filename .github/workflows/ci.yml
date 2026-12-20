@@ -89,7 +89,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ci-${{ matrix.target }}
+          key: ci-v2-${{ matrix.target }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -128,8 +128,20 @@ jobs:
           "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_BUILD_PARALLEL_LEVEL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CFLAGS=/FS" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CXXFLAGS=/FS" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Clear stale whisper-rs-sys Vulkan build artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($prof in @("debug", "release")) {
+            $dir = Join-Path $env:CARGO_TARGET_DIR "$prof\build"
+            if (Test-Path $dir) {
+              Get-ChildItem $dir -Directory -Filter "whisper-rs-sys*" | Remove-Item -Recurse -Force
+            }
+          }
 
       - name: Fetch FFmpeg sidecars (Windows)
         if: runner.os == 'Windows'
