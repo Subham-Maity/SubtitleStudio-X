@@ -141,12 +141,12 @@ pub fn detect_speech_regions(pcm: &[f32], cfg: VadConfig) -> Vec<SpeechRegion> {
     let peak_ref = sorted_rms[p90_idx];
 
     // Effectively silent track.
-    if peak_ref < cfg.abs_rms_floor() {
+    if peak_ref < cfg.sensitivity.abs_rms_floor() {
         return Vec::new();
     }
 
     let threshold = (noise_floor * cfg.sensitivity.energy_multiplier())
-        .max(cfg.abs_rms_floor())
+        .max(cfg.sensitivity.abs_rms_floor())
         .min(peak_ref * 0.65);
 
     // Raw per-frame speech classification.

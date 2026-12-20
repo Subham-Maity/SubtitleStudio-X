@@ -166,13 +166,15 @@ fn consonant_str(c: char) -> Option<&'static str> {
         'ष' => "sh",
         'स' => "s",
         'ह' => "h",
-        'क़' => "q",
-        'ख़' => "kh",
-        'ग़' => "gh",
-        'ज़' => "z",
-        'ड़' => "r",
-        'ढ़' => "rh",
-        'फ़' => "f",
+        // Precomposed nukta consonants (single code points U+0958..U+095E).
+        // The decomposed form (base + U+093C) is handled in `devanagari_to_roman`.
+        '\u{0958}' => "q",
+        '\u{0959}' => "kh",
+        '\u{095A}' => "gh",
+        '\u{095B}' => "z",
+        '\u{095C}' => "r",
+        '\u{095D}' => "rh",
+        '\u{095E}' => "f",
         _ => return None,
     })
 }
@@ -210,6 +212,16 @@ mod tests {
         let out = devanagari_to_roman("आज हम Rust सीखेंगे");
         assert!(out.contains("Rust"));
         assert!(!contains_devanagari(&out));
+    }
+
+    #[test]
+    fn transliterates_nukta_in_both_unicode_forms() {
+        // Decomposed: ज + ़ (U+091C U+093C) and precomposed: U+095B.
+        let decomposed = devanagari_to_roman("\u{091C}\u{093C}\u{093F}\u{0902}\u{0926}\u{0917}\u{0940}");
+        let precomposed = devanagari_to_roman("\u{095B}\u{093F}\u{0902}\u{0926}\u{0917}\u{0940}");
+        assert!(decomposed.starts_with('z'), "{decomposed}");
+        assert_eq!(decomposed, precomposed);
+        assert!(devanagari_to_roman("\u{095E}").starts_with('f'));
     }
 }
 
