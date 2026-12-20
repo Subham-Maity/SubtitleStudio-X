@@ -2,6 +2,11 @@
 
 All notable changes to **SubtitleStudio X** are documented in this file.
 
+## [0.2.1] - 2026-12-20
+
+### What's New in v0.2.1
+- **Pinned Vulkan SDK `1.4.363.0` in CI & Release:** Avoids a `glslc` regression in Vulkan SDK `1.4.370.0` that dropped `ggml-vulkan` `set_rows *_rte` shaders (`whisper-rs-sys 0.15`), fixing `LNK2001` link errors on Windows and matching the SDK across Linux and Windows builds.
+
 ## [0.2.0] - 2026-12-20
 
 ### What's New in v0.2.0
