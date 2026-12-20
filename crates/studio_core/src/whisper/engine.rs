@@ -1,5 +1,8 @@
-//! `whisper-rs` inference engine with Vulkan GPU + automatic CPU fallback and cancellation.
+//! `whisper-rs` inference engine with Vulkan GPU + automatic CPU fallback,
+//! decoding hallucination guards, audio pre-filtering, multi-window language
+//! voting, and cancellation.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,11 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
-use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
-};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::error::CoreError;
+use crate::whisper::filters::{
+    collapse_ngram_repetitions, is_hallucination_text, is_repeated_segment,
+};
 
 /// Word-level transcription result in milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,15 +25,71 @@ pub struct TranscribedWord {
     pub end_ms: i64,
 }
 
+/// Segment-level transcription result preserving sentence boundaries and timing.
+#[derive(Debug, Clone)]
+pub struct TranscribedSegment {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub no_speech_prob: f32,
+    pub words: Vec<TranscribedWord>,
+}
+
 /// Complete transcription output.
 #[derive(Debug, Clone)]
 pub struct TranscriptionResult {
     pub words: Vec<TranscribedWord>,
+    pub segments: Vec<TranscribedSegment>,
     pub text: String,
     pub detected_language: String,
     pub is_hindi: bool,
     pub task: String,
     pub device_label: String,
+    pub model_used: String,
+}
+
+/// Fine-grained Whisper decoding and post-filter options.
+#[derive(Debug, Clone)]
+pub struct TranscriptionOptions {
+    pub language_mode: Option<String>,
+    pub fast_mode: bool,
+    pub beam_size: i32,
+    pub suppress_nst: bool,
+    pub no_speech_thold: f32,
+    pub entropy_thold: f32,
+    pub logprob_thold: f32,
+    pub temperature: f32,
+    pub temperature_inc: f32,
+    pub filter_hallucinations: bool,
+    pub collapse_repetitions: bool,
+    pub time_offset_ms: i64,
+}
+
+impl Default for TranscriptionOptions {
+    fn default() -> Self {
+        Self {
+            language_mode: None,
+            fast_mode: false,
+            beam_size: 5,
+            suppress_nst: true,
+            no_speech_thold: 0.6,
+            entropy_thold: 2.4,
+            logprob_thold: -1.0,
+            temperature: 0.0,
+            temperature_inc: 0.2,
+            filter_hallucinations: true,
+            collapse_repetitions: true,
+            time_offset_ms: 0,
+        }
+    }
+}
+
+/// Audio extraction options (pre-filter & optional trim).
+#[derive(Debug, Clone, Default)]
+pub struct AudioExtractOptions {
+    pub music_cleanup_filter: bool,
+    pub trim_start_ms: Option<i64>,
+    pub trim_end_ms: Option<i64>,
 }
 
 /// Resolved Whisper parameters matching `transcription-service/main.py::resolve_target_and_kwargs`.
@@ -67,6 +127,8 @@ pub fn resolve_language_target(language: Option<&str>) -> WhisperTaskConfig {
             {
                 target_language = Some("hi".to_string());
                 target_prompt = Some("यह हिंदी भाषा में एक बातचीत है।".to_string());
+            } else if clean == "en-same" || clean == "en-source" {
+                target_language = Some("en".to_string());
             } else if let Some((prefix, _)) = clean.split_once('-') {
                 target_language = Some(prefix.to_string());
             } else {
@@ -86,21 +148,59 @@ pub fn resolve_language_target(language: Option<&str>) -> WhisperTaskConfig {
     }
 }
 
-/// Extract 16 kHz mono 16-bit PCM WAV using FFmpeg sidecar.
+/// Extract 16 kHz mono 16-bit PCM WAV using FFmpeg sidecar (legacy unfiltered helper).
 pub async fn extract_audio_wav_16k(
     ffmpeg_path: &Path,
     video_path: &Path,
     out_wav_path: &Path,
+) -> Result<(), CoreError> {
+    extract_audio_wav_16k_opts(
+        ffmpeg_path,
+        video_path,
+        out_wav_path,
+        &AudioExtractOptions::default(),
+    )
+    .await
+}
+
+/// Extract 16 kHz mono 16-bit PCM WAV with optional music-reduction pre-filter and trim range.
+pub async fn extract_audio_wav_16k_opts(
+    ffmpeg_path: &Path,
+    video_path: &Path,
+    out_wav_path: &Path,
+    opts: &AudioExtractOptions,
 ) -> Result<(), CoreError> {
     if let Some(parent) = out_wav_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
     let mut cmd = Command::new(ffmpeg_path);
-    cmd.arg("-y")
-        .arg("-i")
-        .arg(video_path)
-        .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
+    cmd.arg("-y");
+
+    if let Some(start_ms) = opts.trim_start_ms
+        && start_ms > 0
+    {
+        cmd.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0)]);
+    }
+
+    cmd.arg("-i").arg(video_path);
+
+    if let Some(end_ms) = opts.trim_end_ms {
+        let start = opts.trim_start_ms.unwrap_or(0).max(0);
+        if end_ms > start {
+            cmd.args(["-t", &format!("{:.3}", (end_ms - start) as f64 / 1000.0)]);
+        }
+    }
+
+    cmd.arg("-vn");
+    if opts.music_cleanup_filter {
+        cmd.args([
+            "-af",
+            "highpass=f=100,lowpass=f=7500,afftdn=nf=-25,dynaudnorm",
+        ]);
+    }
+
+    cmd.args(["-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
         .arg(out_wav_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -111,11 +211,29 @@ pub async fn extract_audio_wav_16k(
     let out = cmd.output().await?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("does not contain any stream")
+            || lower.contains("matches no streams")
+            || lower.contains("output file is empty")
+        {
+            return Err(CoreError::NoAudioStream);
+        }
         return Err(CoreError::Process(format!(
-            "FFmpeg 16kHz audio extraction failed: {stderr}"
+            "FFmpeg 16kHz audio extraction failed: {}",
+            last_useful_line(&stderr)
         )));
     }
     Ok(())
+}
+
+fn last_useful_line(stderr: &str) -> String {
+    stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("unknown FFmpeg error")
+        .to_string()
 }
 
 /// Decode a 16-bit mono PCM WAV file into `f32` samples normalized to `[-1.0, 1.0]`.
@@ -231,7 +349,11 @@ impl WhisperEngine {
         }
     }
 
-    fn get_or_load(&self, model_path: &Path, prefer_gpu: bool) -> Result<(Arc<WhisperContext>, String), CoreError> {
+    fn get_or_load(
+        &self,
+        model_path: &Path,
+        prefer_gpu: bool,
+    ) -> Result<(Arc<WhisperContext>, String), CoreError> {
         let mut guard = self
             .loaded
             .lock()
@@ -321,12 +443,95 @@ impl WhisperEngine {
         Ok((lang, prob))
     }
 
-    /// Run full transcription/translation with word-level timestamps, segment callbacks, and abort support.
+    /// Multi-window majority-vote language detection across up to 3 speech windows.
+    /// Falls back to `expected_lang` (e.g., `"hi"`) when average confidence is below 50%.
+    pub fn detect_language_voted(
+        &self,
+        model_path: &Path,
+        pcm_f32: &[f32],
+        windows: &[(usize, usize)],
+        expected_lang: &str,
+    ) -> Result<(String, f32), CoreError> {
+        if windows.is_empty() {
+            return self.detect_language(model_path, pcm_f32);
+        }
+
+        let _ggml = lock_global_whisper();
+        let (ctx, _) = self.get_or_load(model_path, true)?;
+        let mut state = ctx
+            .create_state()
+            .map_err(|e| CoreError::Process(format!("whisper state init failed: {e}")))?;
+
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 8))
+            .unwrap_or(4);
+
+        let mut scores: HashMap<String, (f32, usize)> = HashMap::new();
+        for &(start, end) in windows.iter().take(3) {
+            let safe_start = start.min(pcm_f32.len());
+            let safe_end = end.min(pcm_f32.len());
+            if safe_end <= safe_start + 1_600 {
+                continue;
+            }
+            let slice = &pcm_f32[safe_start..safe_end.min(safe_start + 16_000 * 30)];
+            if state.pcm_to_mel(slice, threads).is_err() {
+                continue;
+            }
+            if let Ok((lang_id, probs)) = state.lang_detect(0, threads) {
+                let lang = whisper_rs::get_lang_str(lang_id).unwrap_or("en").to_string();
+                let prob = probs.get(lang_id as usize).copied().unwrap_or(0.0);
+                let entry = scores.entry(lang).or_insert((0.0, 0));
+                entry.0 += prob;
+                entry.1 += 1;
+            }
+        }
+
+        if scores.is_empty() {
+            return Ok((expected_lang.to_string(), 0.0));
+        }
+
+        let total_votes: usize = scores.values().map(|(_, c)| *c).sum();
+        let (best_lang, (sum_prob, count)) = scores
+            .into_iter()
+            .max_by(|a, b| {
+                a.1.0
+                    .partial_cmp(&b.1.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or_else(|| (expected_lang.to_string(), (0.0, 1)));
+
+        let avg_conf = sum_prob / count.max(1) as f32;
+        if avg_conf < 0.50 && total_votes >= 1 {
+            return Ok((expected_lang.to_string(), avg_conf));
+        }
+        Ok((best_lang, avg_conf))
+    }
+
+    /// Run full transcription/translation with default options (used by single-video editor pipeline).
     pub fn transcribe<F>(
         &self,
         model_path: &Path,
         pcm_f32: &[f32],
         language_mode: Option<&str>,
+        cancel: CancellationToken,
+        on_segment: F,
+    ) -> Result<TranscriptionResult, CoreError>
+    where
+        F: Fn(u8, String) + Send + Sync + 'static,
+    {
+        let opts = TranscriptionOptions {
+            language_mode: language_mode.map(ToOwned::to_owned),
+            ..Default::default()
+        };
+        self.transcribe_with_options(model_path, pcm_f32, &opts, cancel, on_segment)
+    }
+
+    /// Run full transcription/translation with hallucination guards, segment output, and abort support.
+    pub fn transcribe_with_options<F>(
+        &self,
+        model_path: &Path,
+        pcm_f32: &[f32],
+        opts: &TranscriptionOptions,
         cancel: CancellationToken,
         on_segment: F,
     ) -> Result<TranscriptionResult, CoreError>
@@ -347,11 +552,16 @@ impl WhisperEngine {
             .create_state()
             .map_err(|e| CoreError::Process(format!("whisper state init failed: {e}")))?;
 
-        let cfg = resolve_language_target(language_mode);
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
+        let cfg = resolve_language_target(opts.language_mode.as_deref());
+        let strategy = if opts.fast_mode {
+            SamplingStrategy::Greedy { best_of: 1 }
+        } else {
+            SamplingStrategy::BeamSearch {
+                beam_size: opts.beam_size.clamp(1, 8),
+                patience: -1.0,
+            }
+        };
+        let mut params = FullParams::new(strategy);
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(1, 8))
             .unwrap_or(4);
@@ -363,6 +573,15 @@ impl WhisperEngine {
         if let Some(ref prompt) = cfg.initial_prompt {
             params.set_initial_prompt(prompt);
         }
+
+        // Decoding hallucination guards.
+        params.set_suppress_nst(opts.suppress_nst);
+        params.set_no_speech_thold(opts.no_speech_thold);
+        params.set_entropy_thold(opts.entropy_thold);
+        params.set_logprob_thold(opts.logprob_thold);
+        params.set_temperature(opts.temperature);
+        params.set_temperature_inc(opts.temperature_inc);
+
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
@@ -371,11 +590,12 @@ impl WhisperEngine {
         let total_ms = ((pcm_f32.len() as f64 / 16_000.0) * 1000.0).max(1.0);
         let cb_arc = Arc::new(on_segment);
         let cb_clone = Arc::clone(&cb_arc);
+        let offset_ms = opts.time_offset_ms;
         let seg_cb: Box<dyn FnMut(whisper_rs::SegmentCallbackData)> = Box::new(move |seg| {
             let end_ms = seg.end_timestamp * 10;
             let pct = ((end_ms as f64 / total_ms) * 100.0).clamp(1.0, 99.0) as u8;
-            let start_s = seg.start_timestamp as f64 / 100.0;
-            let end_s = seg.end_timestamp as f64 / 100.0;
+            let start_s = (seg.start_timestamp * 10 + offset_ms) as f64 / 1000.0;
+            let end_s = (end_ms + offset_ms) as f64 / 1000.0;
             let msg = format!("[{start_s:.1}s -> {end_s:.1}s]: \"{}\"", seg.text.trim());
             cb_clone(pct, msg);
         });
@@ -417,21 +637,62 @@ impl WhisperEngine {
         let is_hindi = matches!(detected_language.as_str(), "hi" | "ur");
 
         let mut words = Vec::new();
-        let mut text_parts = Vec::new();
+        let mut segments = Vec::new();
+        let mut text_parts: Vec<String> = Vec::new();
 
         for seg in state.as_iter() {
-            if let Ok(seg_txt) = seg.to_str_lossy() {
-                let trimmed = seg_txt.trim();
-                if !trimmed.is_empty() {
-                    text_parts.push(trimmed.to_string());
+            let no_speech_prob = seg.no_speech_probability();
+            let raw_text = seg
+                .to_str_lossy()
+                .map(|c| c.trim().to_string())
+                .unwrap_or_default();
+
+            if opts.filter_hallucinations {
+                if no_speech_prob > opts.no_speech_thold.max(0.75) {
+                    continue;
+                }
+                if is_hallucination_text(&raw_text) {
+                    continue;
                 }
             }
-            let seg_words = extract_words_from_segment(&seg);
-            words.extend(seg_words);
+
+            let cleaned_text = if opts.collapse_repetitions {
+                collapse_ngram_repetitions(&raw_text)
+            } else {
+                raw_text
+            };
+
+            if cleaned_text.is_empty() {
+                continue;
+            }
+            if opts.filter_hallucinations && is_repeated_segment(&text_parts, &cleaned_text) {
+                continue;
+            }
+
+            let seg_start_ms = (seg.start_timestamp() * 10 + offset_ms).max(0);
+            let seg_end_ms = (seg.end_timestamp() * 10 + offset_ms).max(seg_start_ms + 50);
+
+            let seg_words = extract_words_from_segment(&seg, offset_ms);
+            words.extend(seg_words.clone());
+            text_parts.push(cleaned_text.clone());
+            segments.push(TranscribedSegment {
+                start_ms: seg_start_ms,
+                end_ms: seg_end_ms,
+                text: cleaned_text,
+                no_speech_prob,
+                words: seg_words,
+            });
         }
+
+        let model_used = model_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
 
         Ok(TranscriptionResult {
             words,
+            segments,
             text: text_parts.join(" "),
             detected_language,
             is_hindi,
@@ -441,11 +702,15 @@ impl WhisperEngine {
                 "transcribe".to_string()
             },
             device_label,
+            model_used,
         })
     }
 }
 
-fn extract_words_from_segment(seg: &whisper_rs::WhisperSegment<'_>) -> Vec<TranscribedWord> {
+fn extract_words_from_segment(
+    seg: &whisper_rs::WhisperSegment<'_>,
+    time_offset_ms: i64,
+) -> Vec<TranscribedWord> {
     let n = seg.n_tokens();
     let mut words: Vec<TranscribedWord> = Vec::new();
 
@@ -458,12 +723,15 @@ fn extract_words_from_segment(seg: &whisper_rs::WhisperSegment<'_>) -> Vec<Trans
         };
         let raw = raw_cow.as_ref();
         // Skip Whisper control/special tokens like [_BEG_], <|endoftext|>, etc.
-        if raw.is_empty() || (raw.starts_with('[') && raw.ends_with(']')) || (raw.starts_with("<|") && raw.ends_with("|>")) {
+        if raw.is_empty()
+            || (raw.starts_with('[') && raw.ends_with(']'))
+            || (raw.starts_with("<|") && raw.ends_with("|>"))
+        {
             continue;
         }
         let td = tok.token_data();
-        let start_ms = (td.t0 * 10).max(seg.start_timestamp() * 10);
-        let end_ms = (td.t1 * 10).max(start_ms + 20);
+        let start_ms = ((td.t0 * 10).max(seg.start_timestamp() * 10) + time_offset_ms).max(0);
+        let end_ms = ((td.t1 * 10).max((td.t0 * 10) + 20) + time_offset_ms).max(start_ms + 20);
 
         let starts_new_word = raw.starts_with(' ') || words.is_empty();
         let clean = raw.trim();
@@ -499,7 +767,13 @@ mod tests {
         let hi_roman = resolve_language_target(Some("hi-roman"));
         assert!(!hi_roman.translate);
         assert_eq!(hi_roman.language.as_deref(), Some("hi"));
-        assert!(hi_roman.initial_prompt.as_deref().unwrap_or_default().contains("Hinglish"));
+        assert!(
+            hi_roman
+                .initial_prompt
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Hinglish")
+        );
 
         let hi_strict = resolve_language_target(Some("hi-strict"));
         assert_eq!(hi_strict.language.as_deref(), Some("hi"));
@@ -507,6 +781,10 @@ mod tests {
             hi_strict.initial_prompt.as_deref(),
             Some("यह हिंदी भाषा में एक बातचीत है।")
         );
+
+        let en_same = resolve_language_target(Some("en-same"));
+        assert!(!en_same.translate);
+        assert_eq!(en_same.language.as_deref(), Some("en"));
 
         let auto = resolve_language_target(Some("auto"));
         assert!(!auto.translate);

@@ -1,4 +1,5 @@
-//! Storage junk cleaner ported 1:1 from `videos.controller.ts` (`cleanStorageJunk`).
+//! Storage junk cleaner ported 1:1 from `videos.controller.ts` (`cleanStorageJunk`)
+//! with protection for temp files owned by active batch jobs.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -9,26 +10,44 @@ use crate::models::{CleanJunkResult, VideoProject};
 use crate::paths::StudioPaths;
 
 /// Remove temporary WAV extracts, orphan upload/export folders, `.ass` files, and older renders.
+/// Files listed in `protected_temp_paths` (owned by running jobs) are preserved.
 pub fn clean_storage_junk(
     paths: &StudioPaths,
     active_projects: &[VideoProject],
 ) -> Result<CleanJunkResult, CoreError> {
+    let empty = HashSet::new();
+    clean_storage_junk_protected(paths, active_projects, &empty)
+}
+
+/// Remove junk while skipping any temp file owned by an active job.
+pub fn clean_storage_junk_protected(
+    paths: &StudioPaths,
+    active_projects: &[VideoProject],
+    protected_temp_paths: &HashSet<PathBuf>,
+) -> Result<CleanJunkResult, CoreError> {
     let active_ids: HashSet<&str> = active_projects.iter().map(|p| p.id.as_str()).collect();
     let active_storage_paths: HashSet<PathBuf> = active_projects
         .iter()
-        .filter_map(|p| std::fs::canonicalize(&p.storage_path).ok().or_else(|| Some(PathBuf::from(&p.storage_path))))
+        .filter_map(|p| {
+            std::fs::canonicalize(&p.storage_path)
+                .ok()
+                .or_else(|| Some(PathBuf::from(&p.storage_path)))
+        })
         .collect();
 
     let mut freed_bytes: u64 = 0;
     let mut deleted_count: usize = 0;
 
-    // 1. Purge temp directory completely.
+    // 1. Purge temp directory except `.gitkeep` and active job files.
     if paths.temp_dir.is_dir()
         && let Ok(entries) = std::fs::read_dir(&paths.temp_dir)
     {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.file_name().is_some_and(|n| n == ".gitkeep") {
+                continue;
+            }
+            if is_protected(&p, protected_temp_paths) {
                 continue;
             }
             if p.is_file() {
@@ -77,7 +96,9 @@ pub fn clean_storage_junk(
                         continue;
                     }
                     if name.starts_with("audio") || name.ends_with(".wav") {
-                        delete_file_tracked(&f, &mut freed_bytes, &mut deleted_count);
+                        if !is_protected(&f, protected_temp_paths) {
+                            delete_file_tracked(&f, &mut freed_bytes, &mut deleted_count);
+                        }
                     } else {
                         let resolved = std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone());
                         if active_storage_paths.contains(&resolved) {
@@ -100,6 +121,22 @@ pub fn clean_storage_junk(
             "Cleaned {freed_mb:.2} MB of storage junk ({deleted_count} temporary files removed)"
         ),
     })
+}
+
+fn is_protected(path: &Path, protected: &HashSet<PathBuf>) -> bool {
+    if protected.is_empty() {
+        return false;
+    }
+    if protected.contains(path) {
+        return true;
+    }
+    let canon = std::fs::canonicalize(path).ok();
+    if let Some(ref c) = canon
+        && protected.contains(c)
+    {
+        return true;
+    }
+    protected.iter().any(|p| p.starts_with(path))
 }
 
 fn clean_active_export_folder(folder: &Path, freed_bytes: &mut u64, deleted_count: &mut usize) {
@@ -170,4 +207,3 @@ fn dir_size(dir: &Path) -> u64 {
     }
     total
 }
-

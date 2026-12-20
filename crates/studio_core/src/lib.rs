@@ -1,8 +1,9 @@
 //! Core application engine (`studio_core`): SQLite persistence, FFmpeg/FFprobe
-//! orchestration, Whisper transcription, queue management, font hot-reload, and batching.
+//! orchestration, Whisper transcription, AI providers, job engine, font hot-reload, and batching.
 
 #![warn(clippy::all)]
 
+pub mod ai;
 pub mod batch;
 pub mod constants;
 pub mod cues;
@@ -10,10 +11,12 @@ pub mod db;
 pub mod error;
 pub mod export;
 pub mod fonts;
+pub mod jobs;
 pub mod media;
 pub mod models;
 pub mod paths;
 pub mod queue;
+pub mod text;
 pub mod whisper;
 
 pub use error::CoreError;

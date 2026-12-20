@@ -23,7 +23,12 @@ pub enum CoreError {
     #[error("external process failed: {0}")]
     Process(String),
 
+    #[error("AI provider error: {0}")]
+    Provider(String),
+
+    #[error("no audio stream found in media file")]
+    NoAudioStream,
+
     #[error("operation cancelled")]
     Cancelled,
 }
-

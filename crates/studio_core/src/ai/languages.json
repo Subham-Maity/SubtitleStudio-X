@@ -1,0 +1,146 @@
+[
+  {
+    "code": "auto",
+    "name": "Auto-detect",
+    "whisperCode": null,
+    "script": "auto",
+    "testedQuality": "primary"
+  },
+  {
+    "code": "hi",
+    "name": "Hindi (Devanagari)",
+    "whisperCode": "hi",
+    "script": "Devanagari",
+    "asrPrompt": "यह हिंदी भाषा में एक बातचीत है।",
+    "transliteration": "roman",
+    "testedQuality": "primary"
+  },
+  {
+    "code": "hi-roman",
+    "name": "Hinglish (Roman Script)",
+    "whisperCode": "hi",
+    "script": "Latin",
+    "asrPrompt": "Namaste dosto, yeh audio Hinglish mein hai aur Roman script mein likha gaya hai.",
+    "testedQuality": "primary"
+  },
+  {
+    "code": "en",
+    "name": "English",
+    "whisperCode": "en",
+    "script": "Latin",
+    "testedQuality": "primary"
+  },
+  {
+    "code": "ur",
+    "name": "Urdu",
+    "whisperCode": "ur",
+    "script": "Arabic",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "bn",
+    "name": "Bengali",
+    "whisperCode": "bn",
+    "script": "Bengali",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "ta",
+    "name": "Tamil",
+    "whisperCode": "ta",
+    "script": "Tamil",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "te",
+    "name": "Telugu",
+    "whisperCode": "te",
+    "script": "Telugu",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "mr",
+    "name": "Marathi",
+    "whisperCode": "mr",
+    "script": "Devanagari",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "gu",
+    "name": "Gujarati",
+    "whisperCode": "gu",
+    "script": "Gujarati",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "pa",
+    "name": "Punjabi",
+    "whisperCode": "pa",
+    "script": "Gurmukhi",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "es",
+    "name": "Spanish",
+    "whisperCode": "es",
+    "script": "Latin",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "fr",
+    "name": "French",
+    "whisperCode": "fr",
+    "script": "Latin",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "de",
+    "name": "German",
+    "whisperCode": "de",
+    "script": "Latin",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "pt",
+    "name": "Portuguese",
+    "whisperCode": "pt",
+    "script": "Latin",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "ja",
+    "name": "Japanese",
+    "whisperCode": "ja",
+    "script": "Japanese",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "ko",
+    "name": "Korean",
+    "whisperCode": "ko",
+    "script": "Hangul",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "zh",
+    "name": "Chinese",
+    "whisperCode": "zh",
+    "script": "Han",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "ar",
+    "name": "Arabic",
+    "whisperCode": "ar",
+    "script": "Arabic",
+    "testedQuality": "strong"
+  },
+  {
+    "code": "ru",
+    "name": "Russian",
+    "whisperCode": "ru",
+    "script": "Cyrillic",
+    "testedQuality": "strong"
+  }
+]
+

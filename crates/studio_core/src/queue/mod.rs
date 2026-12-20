@@ -1,4 +1,8 @@
-//! Tokio Semaphore(1) transcription queue with per-project and global `CancellationToken`.
+//! Tokio transcription queue wired to the shared [`InferenceScheduler`].
+
+pub mod scheduler;
+
+pub use scheduler::{InferencePermit, InferenceScheduler};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -6,18 +10,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::Serialize;
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::constants::DEFAULT_WORDS_PER_CUE;
 use crate::cues::generate_cues;
 use crate::db::{CueInsertRow, StudioRepository};
 use crate::error::CoreError;
-use crate::media::SidecarBinaries;
+use crate::media::{SidecarBinaries, probe_audio_codec};
 use crate::models::PipelineStatus;
 use crate::paths::StudioPaths;
 use crate::whisper::{
-    WhisperEngine, extract_audio_wav_16k, read_wav_pcm16_mono_f32, resolve_available_model,
+    AudioExtractOptions, TranscriptionOptions, WhisperEngine, extract_audio_wav_16k_opts,
+    read_wav_pcm16_mono_f32, resolve_available_model, resolve_model_strict,
 };
 
 /// Real-time pipeline progress event sent to the UI.
@@ -36,13 +40,13 @@ pub struct PipelineProgressEvent {
     pub message: Option<String>,
 }
 
-/// Manages background transcription tasks with concurrency=1 and cancellation.
+/// Manages background transcription tasks with a shared GPU scheduler and cancellation.
 pub struct PipelineQueue<R: StudioRepository + 'static> {
     repo: Arc<R>,
     paths: StudioPaths,
     sidecars: SidecarBinaries,
     whisper: Arc<WhisperEngine>,
-    semaphore: Arc<Semaphore>,
+    scheduler: InferenceScheduler,
     active_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
     preferred_model: Arc<Mutex<Option<String>>>,
 }
@@ -55,12 +59,23 @@ impl<R: StudioRepository + 'static> PipelineQueue<R> {
         sidecars: SidecarBinaries,
         whisper: Arc<WhisperEngine>,
     ) -> Self {
+        Self::new_with_scheduler(repo, paths, sidecars, whisper, InferenceScheduler::new())
+    }
+
+    #[must_use]
+    pub fn new_with_scheduler(
+        repo: Arc<R>,
+        paths: StudioPaths,
+        sidecars: SidecarBinaries,
+        whisper: Arc<WhisperEngine>,
+        scheduler: InferenceScheduler,
+    ) -> Self {
         Self {
             repo,
             paths,
             sidecars,
             whisper,
-            semaphore: Arc::new(Semaphore::new(1)),
+            scheduler,
             active_tokens: Arc::new(Mutex::new(HashMap::new())),
             preferred_model: Arc::new(Mutex::new(Some("large-v3-turbo-q5_0".to_string()))),
         }
@@ -70,6 +85,11 @@ impl<R: StudioRepository + 'static> PipelineQueue<R> {
         if let Ok(mut guard) = self.preferred_model.lock() {
             *guard = model_id;
         }
+    }
+
+    #[must_use]
+    pub fn preferred_model(&self) -> Option<String> {
+        self.preferred_model.lock().ok().and_then(|g| g.clone())
     }
 
     /// Enqueue a transcription job for `project_id` and stream [`PipelineProgressEvent`] updates.
@@ -82,7 +102,6 @@ impl<R: StudioRepository + 'static> PipelineQueue<R> {
     where
         E: Fn(PipelineProgressEvent) + Send + Sync + 'static,
     {
-        // Cancel any previous in-flight run for the same project.
         self.cancel_project(&project_id);
 
         let token = CancellationToken::new();
@@ -94,21 +113,38 @@ impl<R: StudioRepository + 'static> PipelineQueue<R> {
         let paths = self.paths.clone();
         let sidecars = self.sidecars.clone();
         let whisper = Arc::clone(&self.whisper);
-        let semaphore = Arc::clone(&self.semaphore);
+        let scheduler = self.scheduler.clone();
         let tokens = Arc::clone(&self.active_tokens);
-        let pref_model = self
-            .preferred_model
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
+        let pref_model = self.preferred_model();
         let emit_arc = Arc::new(emit);
 
         tokio::spawn(async move {
             let started = Instant::now();
-            let _permit = match semaphore.acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
+            let holder_label = repo
+                .get_project(&project_id)
+                .ok()
+                .flatten()
+                .map(|p| format!("Project {}", p.original_filename))
+                .unwrap_or_else(|| format!("Project {project_id}"));
+
+            let pid_wait = project_id.clone();
+            let emit_wait = Arc::clone(&emit_arc);
+            let _permit = scheduler
+                .acquire(holder_label, move |active_holder| {
+                    emit_wait(PipelineProgressEvent {
+                        project_id: pid_wait.clone(),
+                        event_type: "log".to_string(),
+                        stage: "WAITING_FOR_GPU".to_string(),
+                        pct: 3,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        language: None,
+                        device: None,
+                        word_count: None,
+                        log_message: Some(format!("Waiting for GPU ({active_holder})...")),
+                        message: Some(format!("Waiting for GPU ({active_holder})")),
+                    });
+                })
+                .await;
 
             let res = run_pipeline_inner(
                 repo.as_ref(),
@@ -238,10 +274,17 @@ where
         message: None,
     });
 
-    // Stage 1: Audio extraction
+    // Stage 1: Probe audio stream + extract WAV.
     repo.update_project_status(project_id, PipelineStatus::ExtractingAudio, None)?;
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
+    }
+
+    let audio_codec =
+        probe_audio_codec(&sidecars.ffprobe, PathBuf::from(&project.storage_path).as_path())
+            .await?;
+    if audio_codec.is_none() {
+        return Err(CoreError::NoAudioStream);
     }
 
     emit(PipelineProgressEvent {
@@ -258,20 +301,30 @@ where
     });
 
     let wav_path = paths.project_upload_dir(project_id).join("audio.wav");
-    extract_audio_wav_16k(&sidecars.ffmpeg, PathBuf::from(&project.storage_path).as_path(), &wav_path)
-        .await?;
+    extract_audio_wav_16k_opts(
+        &sidecars.ffmpeg,
+        PathBuf::from(&project.storage_path).as_path(),
+        &wav_path,
+        &AudioExtractOptions::default(),
+    )
+    .await?;
 
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
     }
 
-    // Stage 2: Transcription via whisper-rs
-    let model_path = resolve_available_model(&paths.models_dir, preferred_model).ok_or_else(|| {
-        CoreError::NotFound(format!(
-            "No Whisper GGML model found in {}. Download a model first.",
-            paths.models_dir.display()
-        ))
-    })?;
+    // Stage 2: Resolve selected Whisper model without silent downgrade.
+    let model_path = match preferred_model {
+        Some(pref) if !pref.trim().is_empty() => {
+            resolve_model_strict(&paths.models_dir, pref)?.0
+        }
+        _ => resolve_available_model(&paths.models_dir, None).ok_or_else(|| {
+            CoreError::NotFound(format!(
+                "No Whisper GGML model found in {}. Download a model in Settings → AI.",
+                paths.models_dir.display()
+            ))
+        })?,
+    };
 
     repo.update_project_status(project_id, PipelineStatus::Transcribing, None)?;
     emit(PipelineProgressEvent {
@@ -285,7 +338,10 @@ where
         word_count: None,
         log_message: Some(format!(
             "Running Whisper ({}) [Language: {}]...",
-            model_path.file_name().and_then(|s| s.to_str()).unwrap_or("model"),
+            model_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("model"),
             effective_lang.as_deref().unwrap_or("auto")
         )),
         message: None,
@@ -302,14 +358,18 @@ where
     let lang_for_cb = effective_lang.clone();
     let emit_for_cb = Arc::clone(&emit);
 
+    let opts = TranscriptionOptions {
+        language_mode: effective_lang.clone(),
+        ..Default::default()
+    };
+
     let trans_result = tokio::task::spawn_blocking({
         let w = Arc::clone(&whisper);
         let mp = model_path.clone();
-        let lang = effective_lang.clone();
         let cancel_cb = cancel.clone();
         let cancel_for_seg = cancel.clone();
         move || {
-            w.transcribe(&mp, &pcm, lang.as_deref(), cancel_cb, move |seg_pct, msg| {
+            w.transcribe_with_options(&mp, &pcm, &opts, cancel_cb, move |seg_pct, msg| {
                 if cancel_for_seg.is_cancelled() {
                     return;
                 }
@@ -366,7 +426,6 @@ where
     repo.replace_cues(project_id, &cue_rows)?;
     repo.update_project_status(project_id, PipelineStatus::Transcribed, None)?;
 
-    // Remove temporary WAV after transcription.
     let _ = std::fs::remove_file(&wav_path);
 
     emit(PipelineProgressEvent {
@@ -379,8 +438,9 @@ where
         device: Some(trans_result.device_label),
         word_count: Some(saved_words.len()),
         log_message: Some(format!(
-            "Pipeline completed! Saved {} words.",
-            saved_words.len()
+            "Pipeline completed! Saved {} words using {}.",
+            saved_words.len(),
+            trans_result.model_used
         )),
         message: None,
     });

@@ -115,6 +115,7 @@ impl SqliteStudioRepository {
             conn: Arc::new(Mutex::new(conn)),
         };
         repo.migrate()?;
+        repo.migrate_jobs_schema()?;
         Ok(repo)
     }
 
@@ -125,7 +126,12 @@ impl SqliteStudioRepository {
             conn: Arc::new(Mutex::new(conn)),
         };
         repo.migrate()?;
+        repo.migrate_jobs_schema()?;
         Ok(repo)
+    }
+
+    pub(crate) fn lock_conn_pub(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CoreError> {
+        self.lock_conn()
     }
 
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CoreError> {
