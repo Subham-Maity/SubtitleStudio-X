@@ -18,6 +18,9 @@ env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   CMAKE_OSX_DEPLOYMENT_TARGET: '11.0'
+  # Pinned: Vulkan SDK 1.4.370.0's glslc fails to compile ggml's set_rows *_rte shaders
+  # (whisper-rs-sys 0.15), which surfaces later as LNK2001 set_rows_*_rte_len link errors.
+  VULKAN_SDK_VERSION: '1.4.363.0'
   GGML_NATIVE: 'OFF'
   GGML_SSE42: 'ON'
   GGML_AVX: 'ON'
@@ -90,7 +93,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-v2-${{ matrix.target }}
+          key: release-v3-${{ matrix.target }}
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -110,7 +113,7 @@ jobs:
             curl \
             xz-utils
           mkdir -p /tmp/vulkansdk
-          curl -fL -o /tmp/vulkan_sdk.tar.xz https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz
+          curl -fL -o /tmp/vulkan_sdk.tar.xz https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkan_sdk.tar.xz
           tar -xf /tmp/vulkan_sdk.tar.xz -C /tmp/vulkansdk --strip-components=1
           SDK_DIR="$(find /tmp/vulkansdk -maxdepth 2 -type d -name x86_64 | head -n 1)"
           echo "VULKAN_SDK=${SDK_DIR}" >> "$GITHUB_ENV"
@@ -124,7 +127,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe" -OutFile "$env:TEMP\vulkan_sdk.exe"
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkan_sdk.exe" -OutFile "$env:TEMP\vulkan_sdk.exe"
           Start-Process -Wait -FilePath "$env:TEMP\vulkan_sdk.exe" -ArgumentList "--root", "C:\VulkanSDK", "--accept-licenses", "--default-answer", "--confirm-command", "install"
           "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
