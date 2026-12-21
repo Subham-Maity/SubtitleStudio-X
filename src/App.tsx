@@ -92,7 +92,7 @@ export function App() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-sm font-bold tracking-tight text-white">SubtitleStudio X</h1>
-                <Badge variant="default">v{health?.version ?? "0.2.1"}</Badge>
+                <Badge variant="default">v{health?.version ?? "0.2.2"}</Badge>
                 {health && (
                   <Badge variant={health.vulkanAvailable ? "success" : "warning"}>
                     {health.vulkanAvailable ? "GPU Active" : "CPU Mode"}

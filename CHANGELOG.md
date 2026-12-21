@@ -2,6 +2,13 @@
 
 All notable changes to **SubtitleStudio X** are documented in this file.
 
+## [0.2.2] - 2026-12-21
+
+### What's New in v0.2.2
+- **Fixed garbled Hindi before translation:** Whisper splits each Devanagari letter across several byte-level tokens, and words were decoded token by token, so every Hindi line reached the translator full of `�` characters and the English was guessed. Words are now built from raw bytes and decoded once complete.
+- **Removed duplicated lines:** a cue that overlaps the following cues in time and mostly repeats their words (Whisper's compressed "preview" of upcoming speech) is dropped.
+- **Translations stay on their own line:** the batch prompt now forbids moving or merging meaning between ids, so short fragments no longer pull in the next line's text.
+
 ## [0.2.1] - 2026-12-20
 
 ### What's New in v0.2.1

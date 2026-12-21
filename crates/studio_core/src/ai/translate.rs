@@ -107,6 +107,9 @@ pub fn build_system_prompt(opts: &TranslateBatchOptions) -> String {
         "{task_desc} {style_note} {keep_en} {glossary_note}\n\
          Input is a JSON array of {{\"i\": <id>, \"t\": \"<text>\"}}. \
          You may also receive read-only \"context\" lines for coherence — do NOT translate or return context lines. \
+         Each item is one subtitle line: translate ONLY the words of that item into its own output. \
+         Never move, merge, split or borrow meaning between ids, even when an item is a short fragment; \
+         a fragment gets a short fragment translation. Do not add facts that are not in the item. \
          Return ONLY a valid JSON array of the exact same count and ids: [{{\"i\": <id>, \"en\": \"<output>\"}}]."
     )
 }

@@ -711,52 +711,81 @@ fn extract_words_from_segment(
     seg: &whisper_rs::WhisperSegment<'_>,
     time_offset_ms: i64,
 ) -> Vec<TranscribedWord> {
+    // Whisper's BPE tokens are byte-level: one Devanagari letter (3 UTF-8 bytes)
+    // is often split across two or three tokens. Decoding each token on its own
+    // turns those pieces into U+FFFD, so collect raw bytes per word and decode
+    // only once the word is complete.
     let n = seg.n_tokens();
-    let mut words: Vec<TranscribedWord> = Vec::new();
+    let mut pending: Vec<(Vec<u8>, i64, i64)> = Vec::new();
 
     for i in 0..n {
         let Some(tok) = seg.get_token(i) else {
             continue;
         };
-        let Ok(raw_cow) = tok.to_str_lossy() else {
+        let Ok(raw) = tok.to_bytes() else {
             continue;
         };
-        let raw = raw_cow.as_ref();
-        // Skip Whisper control/special tokens like [_BEG_], <|endoftext|>, etc.
-        if raw.is_empty()
-            || (raw.starts_with('[') && raw.ends_with(']'))
-            || (raw.starts_with("<|") && raw.ends_with("|>"))
-        {
+        if is_special_token_bytes(raw) {
             continue;
         }
         let td = tok.token_data();
         let start_ms = ((td.t0 * 10).max(seg.start_timestamp() * 10) + time_offset_ms).max(0);
         let end_ms = ((td.t1 * 10).max((td.t0 * 10) + 20) + time_offset_ms).max(start_ms + 20);
 
-        let starts_new_word = raw.starts_with(' ') || words.is_empty();
-        let clean = raw.trim();
-        if clean.is_empty() {
-            continue;
-        }
-
+        let starts_new_word =
+            raw.first().is_some_and(u8::is_ascii_whitespace) || pending.is_empty();
         if starts_new_word {
-            words.push(TranscribedWord {
-                word: clean.to_string(),
-                start_ms,
-                end_ms,
-            });
-        } else if let Some(prev) = words.last_mut() {
-            prev.word.push_str(clean);
-            prev.end_ms = prev.end_ms.max(end_ms);
+            pending.push((raw.to_vec(), start_ms, end_ms));
+        } else if let Some(prev) = pending.last_mut() {
+            prev.0.extend_from_slice(raw);
+            prev.2 = prev.2.max(end_ms);
         }
     }
 
-    words
+    pending
+        .into_iter()
+        .filter_map(|(bytes, start_ms, end_ms)| {
+            let word = String::from_utf8_lossy(&bytes).trim().to_string();
+            (!word.is_empty()).then_some(TranscribedWord {
+                word,
+                start_ms,
+                end_ms,
+            })
+        })
+        .collect()
+}
+
+/// Whisper control/special tokens such as `[_BEG_]`, `[_TT_150]` or `<|endoftext|>`.
+fn is_special_token_bytes(raw: &[u8]) -> bool {
+    raw.is_empty()
+        || (raw.starts_with(b"[_") && raw.ends_with(b"]"))
+        || (raw.starts_with(b"<|") && raw.ends_with(b"|>"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_devanagari_bytes_decode_once_joined() {
+        // "है" split mid-character, the way Whisper's byte-level BPE emits it.
+        let bytes = "है".as_bytes();
+        let (a, b) = bytes.split_at(2);
+        assert!(std::str::from_utf8(a).is_err());
+        let mut joined = a.to_vec();
+        joined.extend_from_slice(b);
+        assert_eq!(String::from_utf8_lossy(&joined), "है");
+    }
+
+    #[test]
+    fn recognises_whisper_special_tokens() {
+        assert!(is_special_token_bytes(b"[_BEG_]"));
+        assert!(is_special_token_bytes(b"[_TT_150]"));
+        assert!(is_special_token_bytes(b"<|endoftext|>"));
+        assert!(is_special_token_bytes(b""));
+        assert!(!is_special_token_bytes(" है".as_bytes()));
+        assert!(!is_special_token_bytes(b" hello"));
+    }
 
     #[test]
     fn resolves_all_language_modes_accurately() {

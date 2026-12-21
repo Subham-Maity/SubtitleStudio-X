@@ -171,6 +171,8 @@ pub fn segment_transcript(
         merged.push((s, e, text));
     }
 
+    let merged = drop_overlapping_repeats(merged);
+
     // Clamp overlaps to preserve `min_gap_ms` and wrap lines evenly.
     let mut out = Vec::with_capacity(merged.len());
     for i in 0..merged.len() {
@@ -191,6 +193,63 @@ pub fn segment_transcript(
     }
 
     out
+}
+
+/// Drop a cue that overlaps later cues in time and whose words are mostly
+/// repeated by them. Whisper sometimes emits a compressed "preview" of the
+/// next few sentences squeezed into a fraction of a second, followed by the
+/// real, properly timed segments; keeping both duplicates the text.
+fn drop_overlapping_repeats(cues: Vec<(i64, i64, String)>) -> Vec<(i64, i64, String)> {
+    const LOOKAHEAD: usize = 4;
+    let normalized: Vec<Vec<String>> = cues
+        .iter()
+        .map(|(_, _, t)| {
+            t.split_whitespace()
+                .map(|w| {
+                    w.chars()
+                        .filter(|c| c.is_alphanumeric() || is_combining_mark(*c))
+                        .collect::<String>()
+                        .to_lowercase()
+                })
+                .filter(|w| !w.is_empty())
+                .collect()
+        })
+        .collect();
+
+    let mut keep = vec![true; cues.len()];
+    for i in 0..cues.len() {
+        let words = &normalized[i];
+        if words.len() < 4 {
+            continue;
+        }
+        let (_, end_i, _) = &cues[i];
+        let later: Vec<usize> = ((i + 1)..cues.len().min(i + 1 + LOOKAHEAD))
+            .filter(|&j| keep[j])
+            .collect();
+        let overlaps_later = later.iter().any(|&j| cues[j].0 < *end_i);
+        if !overlaps_later {
+            continue;
+        }
+        let later_words: std::collections::HashSet<&str> = later
+            .iter()
+            .flat_map(|&j| normalized[j].iter().map(String::as_str))
+            .collect();
+        let repeated = words.iter().filter(|w| later_words.contains(w.as_str())).count();
+        if repeated * 10 >= words.len() * 7 {
+            keep[i] = false;
+        }
+    }
+
+    cues.into_iter()
+        .zip(keep)
+        .filter_map(|(cue, k)| k.then_some(cue))
+        .collect()
+}
+
+/// Devanagari vowel signs, virama, nukta and other combining marks are not
+/// `alphanumeric`, but they are part of the word.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0900}'..='\u{0903}' | '\u{093A}'..='\u{094F}' | '\u{0951}'..='\u{0957}' | '\u{0962}'..='\u{0963}')
 }
 
 /// Split text into sentences respecting Latin and Devanagari punctuation (`.`, `?`, `!`, `।`).
@@ -298,6 +357,28 @@ fn ends_with_clause_punct(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::whisper::TranscribedWord;
+
+    #[test]
+    fn drops_compressed_preview_that_overlaps_the_real_lines() {
+        let cues = vec![
+            (30_000, 38_000, "पहली लाइन यहाँ है".to_string()),
+            (38_900, 39_100, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
+            (39_000, 41_900, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
+            (42_000, 43_600, "मैं इसलिए बता रहा हूं".to_string()),
+        ];
+        let kept = drop_overlapping_repeats(cues);
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[1].0, 39_000);
+    }
+
+    #[test]
+    fn keeps_a_genuine_repeat_that_does_not_overlap_in_time() {
+        let cues = vec![
+            (0, 2_000, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
+            (2_100, 4_000, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
+        ];
+        assert_eq!(drop_overlapping_repeats(cues).len(), 2);
+    }
 
     #[test]
     fn splits_at_sentence_boundaries_without_breaking_mid_phrase() {
