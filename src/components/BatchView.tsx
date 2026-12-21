@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
@@ -16,10 +16,11 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Sparkles,
+  Settings2,
   Square,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -33,6 +34,8 @@ import {
   importVideo,
   listJobs,
   listLanguages,
+  listProviders,
+  listWhisperModels,
   pauseJob,
   reexportJob,
   removeJobItem,
@@ -52,7 +55,6 @@ import type {
   JobSettings,
   JobUpdateEvent,
   OutputTrack,
-  ProcessingPreset,
   ScannedInput,
   TimestampStyle,
   TranslationStyle,
@@ -63,6 +65,55 @@ import { Button } from "@/components/ui/button";
 import { Badge, Card } from "@/components/ui/card";
 import { ProviderComparePopover } from "@/components/ProviderComparePopover";
 import { JobPreviewDrawer } from "@/components/JobPreviewDrawer";
+import {
+  JOB_TEMPLATES,
+  canTranslateToEnglish,
+  type JobTemplate,
+  type TemplateId,
+} from "@/components/batch/jobTemplates";
+
+const selectCls =
+  "w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1.5 text-[11px] text-white";
+const inputCls =
+  "w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-[11px] text-white";
+
+function Hint({ children }: { children: ReactNode }) {
+  return <p className="text-[10px] leading-snug text-zinc-500">{children}</p>;
+}
+
+function StepTitle({ n, title }: { n: number; title: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500/20 text-[10px] font-bold text-indigo-300">
+        {n}
+      </span>
+      <span className="text-[12px] font-semibold text-white">{title}</span>
+    </div>
+  );
+}
+
+function StatusPill({
+  ok,
+  okText,
+  badText,
+  warn = false,
+}: {
+  ok: boolean;
+  okText: string;
+  badText: string;
+  warn?: boolean;
+}) {
+  const cls = !ok
+    ? "border-red-500/40 bg-red-950/40 text-red-300"
+    : warn
+      ? "border-amber-500/40 bg-amber-950/30 text-amber-300"
+      : "border-emerald-500/40 bg-emerald-950/30 text-emerald-300";
+  return (
+    <span className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold ${cls}`}>
+      {ok ? okText : badText}
+    </span>
+  );
+}
 
 function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return "--:--";
@@ -130,7 +181,11 @@ export function BatchView() {
   const { openSettings, activeJobId, setActiveJobId, setActiveJobProgress } = useAppStore();
 
   const [panelOpen, setPanelOpen] = useState(true);
-  const [settings, setSettings] = useState<JobSettings>(defaultJobSettings);
+  const [templateId, setTemplateId] = useState<TemplateId>("english_text");
+  const [settings, setSettings] = useState<JobSettings>(() =>
+    JOB_TEMPLATES[0].apply(defaultJobSettings()),
+  );
+  const rehydrated = useRef(false);
   const [scanned, setScanned] = useState<ScannedInput[]>([]);
   const [rangeStart, setRangeStart] = useState(1);
   const [rangeEnd, setRangeEnd] = useState(999);
@@ -163,6 +218,16 @@ export function BatchView() {
     queryFn: listJobs,
   });
 
+  const { data: whisperModels = [] } = useQuery({
+    queryKey: ["whisper-models"],
+    queryFn: listWhisperModels,
+  });
+
+  const { data: providers = [] } = useQuery({
+    queryKey: ["providers"],
+    queryFn: listProviders,
+  });
+
   // Sync persisted AI defaults into job settings once loaded.
   useEffect(() => {
     if (!aiSettings) return;
@@ -182,7 +247,8 @@ export function BatchView() {
 
   // Rehydrate active or most recent job on mount (survives tab switches and restarts).
   useEffect(() => {
-    if (activeJob || savedJobs.length === 0) return;
+    if (rehydrated.current || activeJob || savedJobs.length === 0) return;
+    rehydrated.current = true;
     const preferred =
       (activeJobId ? savedJobs.find((j) => j.id === activeJobId) : undefined) ??
       savedJobs.find((j) => j.status === "running" || j.status === "paused" || j.status === "queued") ??
@@ -303,44 +369,47 @@ export function BatchView() {
     setSettings((prev) => ({ ...prev, outputDir: picked }));
   };
 
-  const applyPreset = (preset: ProcessingPreset) => {
+  const selectTemplate = (t: JobTemplate) => {
+    setTemplateId(t.id);
     setSettings((prev) => {
-      switch (preset) {
-        case "fast":
-          return { ...prev, preset, musicFilter: true, vadSensitivity: "medium" };
-        case "max_accuracy":
-          return {
+      // Restore the saved model choice first so leaving "100% offline" undoes its override.
+      const base: JobSettings = aiSettings
+        ? {
             ...prev,
-            preset,
-            asrProvider: "local_whisper",
-            asrModel: "large-v3",
-            musicFilter: true,
-            vadSensitivity: "low",
-          };
-        case "all_offline":
-          return {
-            ...prev,
-            preset,
-            asrProvider: "local_whisper",
-            asrModel: "large-v3-turbo-q5_0",
-            textProvider: suggestion?.offlineAltTextProvider ?? "local_translit",
-            textModel: suggestion?.offlineAltTextModel ?? "rule-based",
-            neverSendAudioToCloud: true,
-          };
-        case "cheapest_cloud":
-          return {
-            ...prev,
-            preset,
-            asrProvider: "local_whisper",
-            asrModel: "large-v3-turbo-q5_0",
-            textProvider: "gemini",
-            textModel: "gemini-2.5-flash-lite",
-            neverSendAudioToCloud: true,
-          };
-        default:
-          return { ...prev, preset };
+            asrProvider: aiSettings.batchAsrProvider,
+            asrModel: aiSettings.batchAsrModel,
+            textProvider: aiSettings.batchTextProvider,
+            textModel: aiSettings.batchTextModel,
+            fallbackTextProvider: aiSettings.batchFallbackTextProvider,
+            fallbackTextModel: aiSettings.batchFallbackTextModel,
+          }
+        : prev;
+      const next = t.apply(base);
+      if (t.id === "offline") {
+        return {
+          ...next,
+          asrProvider: "local_whisper",
+          textProvider: suggestion?.offlineAltTextProvider ?? "local_translit",
+          textModel: suggestion?.offlineAltTextModel ?? "rule-based",
+          fallbackTextProvider: null,
+          fallbackTextModel: null,
+        };
       }
+      return next;
     });
+  };
+
+  const removeStaged = (filePath: string) => {
+    setScanned((prev) => {
+      const next = prev.filter((f) => f.filePath !== filePath);
+      setRangeEnd((end) => Math.min(Math.max(end, 1), Math.max(next.length, 1)));
+      return next;
+    });
+  };
+
+  const closeJobView = () => {
+    setActiveJob(null);
+    setActiveJobId(null);
   };
 
   const handleStartJob = async () => {
@@ -356,6 +425,10 @@ export function BatchView() {
       toast.error("Select at least one output format");
       return;
     }
+    if (startBlocker) {
+      toast.error(startBlocker);
+      return;
+    }
     setIsStarting(true);
     try {
       const specs: JobInputSpec[] = rangedInputs.map((f) => ({
@@ -364,6 +437,7 @@ export function BatchView() {
         trimEndMs: null,
       }));
       const job = await createJob(settings, specs);
+      setScanned([]);
       setActiveJob(job);
       setActiveJobId(job.id);
       if (settings.alsoCreateProjects) {
@@ -433,6 +507,23 @@ export function BatchView() {
         : [...prev.formats, fmt],
     }));
   };
+
+  const asrReady =
+    settings.asrProvider === "local_whisper"
+      ? whisperModels.some((m) => m.id === settings.asrModel && m.downloaded)
+      : providers.some((p) => p.id === settings.asrProvider && (!p.requiresKey || p.configured));
+  const textProviderInfo = providers.find((p) => p.id === settings.textProvider);
+  const translatorOk = textProviderInfo ? !textProviderInfo.requiresKey || textProviderInfo.configured : true;
+  const translatorCanEnglish = translatorOk && canTranslateToEnglish(settings.textProvider);
+  const translatorLabel = textProviderInfo?.label ?? settings.textProvider;
+  const wantsEnglish = settings.outputTracks.some((t) => t === "en_simple" || t === "en_faithful");
+
+  const startBlocker: string | null =
+    whisperModels.length > 0 && !asrReady
+      ? `The speech model "${settings.asrModel}" is not downloaded. Open Change models \u2192 Model Library and download it.`
+      : wantsEnglish && !translatorCanEnglish
+        ? "English output needs a translator with a saved API key (e.g. Google Gemini). The offline rule-based mode can only write Hinglish letters."
+        : null;
 
   const isRunning = activeJob?.status === "running" || activeJob?.status === "queued";
   const isPaused = activeJob?.status === "paused";
@@ -537,7 +628,7 @@ export function BatchView() {
           {/* Collapsible left setup panel */}
           <Card
             className={`shrink-0 transition-all duration-200 bg-zinc-950/90 border-zinc-800 overflow-hidden ${
-              panelOpen ? "w-80 p-4 space-y-4" : "w-10 p-2"
+              panelOpen ? "w-96 p-4 space-y-4" : "w-10 p-2"
             }`}
           >
             <div className="flex items-center justify-between">
@@ -557,195 +648,320 @@ export function BatchView() {
             </div>
 
             {panelOpen && (
-              <div className="space-y-4 text-xs">
-                {suggestion && (
-                  <div className="p-3 rounded-xl border border-indigo-500/30 bg-indigo-950/25 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-300">
-                      <Sparkles className="w-3.5 h-3.5" /> Recommended
+              <div className="space-y-5 text-xs">
+                {/* STEP 1 — models */}
+                <section className="space-y-2">
+                  <StepTitle n={1} title="Check your models" />
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-zinc-200">Speech &rarr; text</span>
+                        <StatusPill ok={asrReady} okText="Ready" badText="Not downloaded" />
+                      </div>
+                      <div className="font-mono text-[11px] text-white truncate">{settings.asrModel}</div>
+                      <Hint>
+                        Listens to the audio and writes down what is said. Recommended:{" "}
+                        <b className="text-zinc-300">large-v3-turbo-q5_0</b> (fast, fits 3&ndash;6 GB GPUs).
+                        Download it in Settings &rarr; Model Library.
+                      </Hint>
                     </div>
-                    <div className="text-[11px] font-bold text-white">{suggestion.title}</div>
-                    <div className="text-[10px] text-zinc-400 leading-relaxed">
-                      {suggestion.reason}
+                    <div className="space-y-1 border-t border-zinc-800 pt-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-zinc-200">Translator</span>
+                        <StatusPill
+                          ok={translatorOk}
+                          okText={translatorCanEnglish ? "Ready" : "Hinglish only"}
+                          badText="No API key"
+                          warn={translatorOk && !translatorCanEnglish}
+                        />
+                      </div>
+                      <div className="font-mono text-[11px] text-white truncate">
+                        {translatorLabel} &middot; {settings.textModel}
+                      </div>
+                      <Hint>
+                        Turns the written Hindi into English or Hinglish. Recommended:{" "}
+                        <b className="text-zinc-300">Google Gemini &middot; gemini-2.5-flash-lite</b> (about $0.01
+                        per hour of video). &ldquo;Rule-based&rdquo; works offline but can only write Hinglish
+                        letters, never English.
+                      </Hint>
                     </div>
-                    <div className="flex gap-1.5 pt-1">
-                      <Button
-                        size="sm"
-                        className="h-7 px-2.5 text-[10px]"
-                        onClick={() =>
-                          setSettings((prev) => ({
-                            ...prev,
-                            asrProvider: suggestion.asrProvider,
-                            asrModel: suggestion.asrModel,
-                            textProvider: suggestion.textProvider,
-                            textModel: suggestion.textModel,
-                          }))
-                        }
-                      >
-                        Apply
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2.5 text-[10px]"
-                        onClick={() =>
-                          setSettings((prev) => ({
-                            ...prev,
-                            asrProvider: "local_whisper",
-                            asrModel: suggestion.offlineAltAsrModel,
-                            textProvider: suggestion.offlineAltTextProvider,
-                            textModel: suggestion.offlineAltTextModel,
-                          }))
-                        }
-                      >
-                        All offline
-                      </Button>
-                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="w-full"
+                      onClick={() => openSettings("batch")}
+                    >
+                      <Settings2 className="w-3.5 h-3.5" /> Change models / add API key
+                    </Button>
                   </div>
-                )}
+                </section>
 
-                <label className="space-y-1 block">
-                  <span className="text-zinc-400 font-medium">Preset</span>
-                  <select
-                    value={settings.preset}
-                    onChange={(e) => applyPreset(e.target.value as ProcessingPreset)}
-                    className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="balanced">Balanced</option>
-                    <option value="fast">Fast (Greedy decoding)</option>
-                    <option value="max_accuracy">Max accuracy (large-v3)</option>
-                    <option value="all_offline">All offline</option>
-                    <option value="cheapest_cloud">Cheapest cloud (text-only LLM)</option>
-                  </select>
-                </label>
+                {/* STEP 2 — template */}
+                <section className="space-y-2">
+                  <StepTitle n={2} title="What do you want to get?" />
+                  <div className="space-y-1.5">
+                    {JOB_TEMPLATES.map((t) => {
+                      const selected = templateId === t.id;
+                      const blocked = t.needsTranslator && !translatorCanEnglish;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => selectTemplate(t)}
+                          className={`w-full text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer ${
+                            selected
+                              ? "border-indigo-500 bg-indigo-950/40 ring-1 ring-indigo-500/60"
+                              : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-600"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
+                                selected ? "border-indigo-400 bg-indigo-400" : "border-zinc-600"
+                              }`}
+                            />
+                            <span className={`text-[12px] font-semibold ${selected ? "text-white" : "text-zinc-200"}`}>
+                              {t.title}
+                            </span>
+                            {t.id === "english_text" && (
+                              <span className="ml-auto text-[9px] font-semibold uppercase tracking-wide text-emerald-400">
+                                Popular
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 pl-5.5 text-[10.5px] leading-snug text-zinc-400">{t.summary}</p>
+                          {selected && (
+                            <ul className="mt-1.5 pl-5.5 space-y-0.5 text-[10px] text-zinc-300 list-disc list-inside">
+                              {t.details.map((d) => (
+                                <li key={d}>{d}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {selected && blocked && (
+                            <p className="mt-2 ml-5.5 rounded-lg border border-red-500/40 bg-red-950/30 px-2 py-1.5 text-[10px] text-red-300">
+                              English needs a translator. Click &ldquo;Change models / add API key&rdquo; above and
+                              pick Google Gemini (or DeepSeek) after saving its key.
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
 
-                <div className="space-y-2 border-t border-zinc-800/80 pt-3">
-                  <div className="text-[11px] font-semibold text-zinc-300">Language &amp; Tracks</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-zinc-500">Source</span>
-                      <select
-                        value={settings.sourceLanguage}
-                        onChange={(e) => setSettings({ ...settings, sourceLanguage: e.target.value })}
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1.5 text-[11px] text-white"
-                      >
-                        {languages.map((l) => (
-                          <option key={l.code} value={l.code}>
-                            {l.name}
-                          </option>
+                {/* Custom-only settings */}
+                {templateId === "custom" && (
+                  <section className="space-y-4 rounded-xl border border-indigo-500/30 bg-indigo-950/10 p-3">
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-zinc-200">Languages to write</div>
+                      <Hint>Tick every version you want. Each one becomes its own file.</Hint>
+                      <div className="space-y-1.5">
+                        {(
+                          [
+                            ["original", "Original", "Exactly what was said, in its own script (Hindi in Devanagari)"],
+                            ["en_simple", "English (simple)", "Easy everyday English — needs a translator"],
+                            ["en_faithful", "English (faithful)", "Closer word-for-word English — needs a translator"],
+                            ["hinglish", "Hinglish (Roman)", "Hindi words in English letters, e.g. \u201caap kaise ho\u201d"],
+                          ] as const
+                        ).map(([id, label, help]) => (
+                          <label key={id} className="flex items-start gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={settings.outputTracks.includes(id)}
+                              onChange={() => toggleTrack(id)}
+                            />
+                            <span>
+                              <span className="block text-[11px] text-zinc-200">{label}</span>
+                              <Hint>{help}</Hint>
+                            </span>
+                          </label>
                         ))}
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-zinc-500">Fallback</span>
-                      <select
-                        value={settings.expectedLanguage}
-                        onChange={(e) =>
-                          setSettings({ ...settings, expectedLanguage: e.target.value })
-                        }
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1.5 text-[11px] text-white"
-                      >
-                        <option value="hi">Hindi (hi)</option>
-                        <option value="en">English (en)</option>
-                        <option value="ur">Urdu (ur)</option>
-                      </select>
-                    </label>
-                  </div>
+                      </div>
+                    </div>
 
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    {(
-                      [
-                        ["original", "Original"],
-                        ["en_simple", "English (simple)"],
-                        ["en_faithful", "English (faithful)"],
-                        ["hinglish", "Hinglish (Roman)"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <label key={id} className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                    <div className="space-y-2 border-t border-zinc-800/80 pt-3">
+                      <div className="text-[11px] font-semibold text-zinc-200">Spoken language</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-zinc-400">Language in the video</span>
+                          <select
+                            value={settings.sourceLanguage}
+                            onChange={(e) => setSettings({ ...settings, sourceLanguage: e.target.value })}
+                            className={selectCls}
+                          >
+                            {languages.map((l) => (
+                              <option key={l.code} value={l.code}>
+                                {l.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-zinc-400">If unsure, assume</span>
+                          <select
+                            value={settings.expectedLanguage}
+                            onChange={(e) => setSettings({ ...settings, expectedLanguage: e.target.value })}
+                            className={selectCls}
+                          >
+                            <option value="hi">Hindi (hi)</option>
+                            <option value="en">English (en)</option>
+                            <option value="ur">Urdu (ur)</option>
+                          </select>
+                        </label>
+                      </div>
+                      <Hint>
+                        &ldquo;Auto-detect&rdquo; listens to a few parts of each video. If detection is not sure, the
+                        &ldquo;assume&rdquo; language is used.
+                      </Hint>
+                    </div>
+
+                    <div className="space-y-2 border-t border-zinc-800/80 pt-3">
+                      <div className="text-[11px] font-semibold text-zinc-200">Translation</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-zinc-400">English style</span>
+                          <select
+                            value={settings.translationStyle}
+                            onChange={(e) =>
+                              setSettings({ ...settings, translationStyle: e.target.value as TranslationStyle })
+                            }
+                            className={selectCls}
+                          >
+                            <option value="simple">Simple</option>
+                            <option value="natural">Natural</option>
+                            <option value="literal">Literal</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-zinc-400">Skip first (seconds)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={settings.skipFirstSec}
+                            onChange={(e) =>
+                              setSettings({ ...settings, skipFirstSec: Math.max(0, Number(e.target.value) || 0) })
+                            }
+                            className={selectCls}
+                          />
+                        </label>
+                      </div>
+                      <Hint>
+                        Simple = short plain sentences. Natural = sounds like a native speaker. Literal = stays close
+                        to the original wording. &ldquo;Skip first&rdquo; ignores an intro, e.g. 5 skips a 5-second jingle.
+                      </Hint>
+                      <input
+                        type="text"
+                        placeholder="Names to keep as-is, e.g. Aptitude India, Ravi"
+                        value={settings.glossary}
+                        onChange={(e) => setSettings({ ...settings, glossary: e.target.value })}
+                        className={inputCls}
+                      />
+                      <Hint>Glossary: names or brand words the translator must not change. Separate with commas.</Hint>
+                    </div>
+
+                    <div className="space-y-2 border-t border-zinc-800/80 pt-3">
+                      <div className="text-[11px] font-semibold text-zinc-200">Background music</div>
+                      <label className="flex items-start gap-2 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={settings.outputTracks.includes(id)}
-                          onChange={() => toggleTrack(id)}
+                          className="mt-0.5"
+                          checked={settings.musicFilter}
+                          onChange={(e) => setSettings({ ...settings, musicFilter: e.target.checked })}
                         />
-                        {label}
+                        <span>
+                          <span className="block text-[11px] text-zinc-200">Reduce background music</span>
+                          <Hint>Cuts bass and hiss so the voice is clearer. Keep it on for reels and vlogs.</Hint>
+                        </span>
                       </label>
-                    ))}
-                  </div>
+                      <label className="space-y-1 block">
+                        <span className="text-[10px] text-zinc-400">How strict to be about what counts as speech</span>
+                        <select
+                          value={settings.vadSensitivity}
+                          onChange={(e) =>
+                            setSettings({ ...settings, vadSensitivity: e.target.value as VadSensitivity })
+                          }
+                          className={selectCls}
+                        >
+                          <option value="low">Strict — loud music, ignore quiet parts</option>
+                          <option value="medium">Balanced (recommended)</option>
+                          <option value="high">Loose — keep soft or whispered speech</option>
+                        </select>
+                      </label>
+                    </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-zinc-500">Style</span>
-                      <select
-                        value={settings.translationStyle}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            translationStyle: e.target.value as TranslationStyle,
-                          })
-                        }
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-[11px] text-white"
-                      >
-                        <option value="simple">Simple</option>
-                        <option value="natural">Natural</option>
-                        <option value="literal">Literal</option>
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-zinc-500">Skip first (sec)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={settings.skipFirstSec}
-                        onChange={(e) =>
-                          setSettings({ ...settings, skipFirstSec: Math.max(0, Number(e.target.value) || 0) })
-                        }
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-[11px] text-white"
-                      />
-                    </label>
-                  </div>
+                    <div className="space-y-2 border-t border-zinc-800/80 pt-3">
+                      <div className="text-[11px] font-semibold text-zinc-200">File types</div>
+                      <div className="space-y-1.5">
+                        {(
+                          [
+                            ["srt", ".srt", "Subtitles for YouTube, VLC and most players"],
+                            ["vtt", ".vtt", "Subtitles for web players"],
+                            ["ass", ".ass", "Styled subtitles (fonts, colours)"],
+                            ["txt_timed", ".txt with times", "Text with a time before each line"],
+                            ["txt_clean", ".txt clean", "Plain paragraphs, no times"],
+                            ["json", ".json", "For developers / other tools"],
+                          ] as const
+                        ).map(([id, label, help]) => (
+                          <label key={id} className="flex items-start gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={settings.formats.includes(id)}
+                              onChange={() => toggleFormat(id)}
+                            />
+                            <span className="text-[11px] text-zinc-200">
+                              {label} <span className="text-[10px] text-zinc-500">&mdash; {help}</span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-zinc-400">Files</span>
+                          <select
+                            value={settings.combineMode}
+                            onChange={(e) => setSettings({ ...settings, combineMode: e.target.value as CombineMode })}
+                            className={selectCls}
+                          >
+                            <option value="separate">One per video</option>
+                            <option value="merged">One merged file</option>
+                            <option value="both">Both</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-zinc-400">Times in .txt</span>
+                          <select
+                            value={settings.timestampStyle}
+                            onChange={(e) =>
+                              setSettings({ ...settings, timestampStyle: e.target.value as TimestampStyle })
+                            }
+                            className={selectCls}
+                          >
+                            <option value="full_ms">00:01:05.250</option>
+                            <option value="short_mm_ss">[01:05]</option>
+                            <option value="none">No times</option>
+                          </select>
+                        </label>
+                      </div>
+                      <Hint>
+                        &ldquo;One merged file&rdquo; puts every video into a single file, one after another.
+                        Subtitle files (.srt/.vtt/.ass) always keep their times.
+                      </Hint>
+                    </div>
+                  </section>
+                )}
 
-                  <input
-                    type="text"
-                    placeholder="Glossary: names, brand terms..."
-                    value={settings.glossary}
-                    onChange={(e) => setSettings({ ...settings, glossary: e.target.value })}
-                    className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-[11px] text-white"
-                  />
-                </div>
-
-                <div className="space-y-2 border-t border-zinc-800/80 pt-3">
-                  <div className="text-[11px] font-semibold text-zinc-300">Audio Cleanup &amp; Input</div>
-                  <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.musicFilter}
-                      onChange={(e) => setSettings({ ...settings, musicFilter: e.target.checked })}
-                    />
-                    Music reduction filter (high/low pass + denoise)
-                  </label>
-                  <label className="space-y-1 block">
-                    <span className="text-[10px] text-zinc-500">VAD Sensitivity</span>
-                    <select
-                      value={settings.vadSensitivity}
-                      onChange={(e) =>
-                        setSettings({ ...settings, vadSensitivity: e.target.value as VadSensitivity })
-                      }
-                      className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-[11px] text-white"
-                    >
-                      <option value="low">Low (strict — heavy music)</option>
-                      <option value="medium">Medium (balanced)</option>
-                      <option value="high">High (keep quiet speech)</option>
-                    </select>
-                  </label>
-
+                {/* STEP 3 — which files & where */}
+                <section className="space-y-2">
+                  <StepTitle n={3} title="Which files, and where to save" />
                   <div className="grid grid-cols-3 gap-1.5">
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-zinc-500">Sort</span>
+                      <span className="text-[10px] text-zinc-400">Order by</span>
                       <select
                         value={settings.sortOrder}
-                        onChange={(e) =>
-                          setSettings({ ...settings, sortOrder: e.target.value as InputSortOrder })
-                        }
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-1.5 py-1 text-[10px] text-white"
+                        onChange={(e) => setSettings({ ...settings, sortOrder: e.target.value as InputSortOrder })}
+                        className={selectCls}
                       >
                         <option value="name">Name</option>
                         <option value="date">Date</option>
@@ -753,121 +969,80 @@ export function BatchView() {
                       </select>
                     </label>
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-zinc-500">From #</span>
+                      <span className="text-[10px] text-zinc-400">From #</span>
                       <input
                         type="number"
                         min={1}
                         value={rangeStart}
                         onChange={(e) => setRangeStart(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-1.5 py-1 text-[10px] text-white"
+                        className={selectCls}
                       />
                     </label>
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-zinc-500">To #</span>
+                      <span className="text-[10px] text-zinc-400">To #</span>
                       <input
                         type="number"
                         min={1}
                         value={rangeEnd}
                         onChange={(e) => setRangeEnd(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-1.5 py-1 text-[10px] text-white"
+                        className={selectCls}
                       />
                     </label>
                   </div>
-
-                  <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                  <Hint>
+                    Numbers match the list on the right. Tip: From 1 To 2 first for a quick test, then run the rest.
+                  </Hint>
+                  <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
+                      className="mt-0.5"
                       checked={settings.forceReprocess}
-                      onChange={(e) =>
-                        setSettings({ ...settings, forceReprocess: e.target.checked })
-                      }
+                      onChange={(e) => setSettings({ ...settings, forceReprocess: e.target.checked })}
                     />
-                    Force re-process completed files
+                    <span>
+                      <span className="block text-[11px] text-zinc-200">Redo videos that are already done</span>
+                      <Hint>Off = videos marked &ldquo;Done before&rdquo; are skipped to save time and money.</Hint>
+                    </span>
                   </label>
-                  <label className="flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
+                  <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
+                      className="mt-0.5"
                       checked={settings.alsoCreateProjects}
-                      onChange={(e) =>
-                        setSettings({ ...settings, alsoCreateProjects: e.target.checked })
-                      }
+                      onChange={(e) => setSettings({ ...settings, alsoCreateProjects: e.target.checked })}
                     />
-                    Also create editor projects
+                    <span>
+                      <span className="block text-[11px] text-zinc-200">Also open each video in the editor</span>
+                      <Hint>Adds every video to Projects so you can style and burn in subtitles later.</Hint>
+                    </span>
                   </label>
-                </div>
-
-                <div className="space-y-2 border-t border-zinc-800/80 pt-3">
-                  <div className="text-[11px] font-semibold text-zinc-300">Outputs</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        ["srt", ".srt"],
-                        ["vtt", ".vtt"],
-                        ["ass", ".ass"],
-                        ["txt_timed", ".txt timed"],
-                        ["txt_clean", ".txt clean"],
-                        ["json", ".json"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <label key={id} className="flex items-center gap-1 text-[10px] text-zinc-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={settings.formats.includes(id)}
-                          onChange={() => toggleFormat(id)}
-                        />
-                        {label}
-                      </label>
-                    ))}
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-zinc-400">Save files to</span>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="Default: <video folder>/SubtitleStudio Output"
+                        value={settings.outputDir}
+                        onChange={(e) => setSettings({ ...settings, outputDir: e.target.value })}
+                        className={`${inputCls} flex-1 font-mono truncate`}
+                      />
+                      <Button size="sm" variant="secondary" className="h-7 px-2" onClick={() => void handlePickOutputDir()}>
+                        <FolderOpen className="w-3 h-3" />
+                      </Button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={settings.combineMode}
-                      onChange={(e) =>
-                        setSettings({ ...settings, combineMode: e.target.value as CombineMode })
-                      }
-                      className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-[11px] text-white"
-                    >
-                      <option value="separate">One per video</option>
-                      <option value="merged">Merged master</option>
-                      <option value="both">Both</option>
-                    </select>
-                    <select
-                      value={settings.timestampStyle}
-                      onChange={(e) =>
-                        setSettings({ ...settings, timestampStyle: e.target.value as TimestampStyle })
-                      }
-                      className="rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-[11px] text-white"
-                    >
-                      <option value="full_ms">HH:MM:SS.mmm</option>
-                      <option value="short_mm_ss">[mm:ss]</option>
-                      <option value="none">No timestamps</option>
-                    </select>
-                  </div>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      placeholder="Default: <folder>/SubtitleStudio Output"
-                      value={settings.outputDir}
-                      onChange={(e) => setSettings({ ...settings, outputDir: e.target.value })}
-                      className="flex-1 rounded-lg bg-zinc-900 border border-zinc-700 px-2 py-1 text-[10px] text-white font-mono truncate"
-                    />
-                    <Button size="sm" variant="secondary" className="h-7 px-2" onClick={() => void handlePickOutputDir()}>
-                      <FolderOpen className="w-3 h-3" />
-                    </Button>
-                  </div>
-                </div>
+                </section>
 
                 {estimate && (
                   <div className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-1 text-[11px]">
                     <div className="flex justify-between text-zinc-300">
-                      <span>Est. speech</span>
+                      <span>Speech to process</span>
                       <span className="font-semibold text-white">{estimate.estSpeechMinutes} min</span>
                     </div>
                     <div className="flex justify-between text-zinc-300">
-                      <span>Est. ETA / cost</span>
+                      <span>Rough time &middot; cost</span>
                       <span className="font-semibold text-white">
-                        {formatDuration(estimate.estDurationSec * 1000)} &middot; $
-                        {estimate.estCostUsd.toFixed(3)}
+                        {formatDuration(estimate.estDurationSec * 1000)} &middot; ${estimate.estCostUsd.toFixed(3)}
                       </span>
                     </div>
                     {estimate.notes.map((n, i) => (
@@ -878,16 +1053,18 @@ export function BatchView() {
                   </div>
                 )}
 
+                {startBlocker && (
+                  <p className="rounded-lg border border-red-500/40 bg-red-950/30 px-2.5 py-2 text-[10.5px] text-red-300">
+                    {startBlocker}
+                  </p>
+                )}
+
                 <Button
                   className="w-full"
-                  disabled={rangedInputs.length === 0 || isStarting}
+                  disabled={rangedInputs.length === 0 || isStarting || startBlocker !== null}
                   onClick={() => void handleStartJob()}
                 >
-                  {isStarting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Play className="w-4 h-4" />
-                  )}
+                  {isStarting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
                   Start ({rangedInputs.length} file{rangedInputs.length === 1 ? "" : "s"})
                 </Button>
               </div>
@@ -897,32 +1074,54 @@ export function BatchView() {
           {/* Main Queue Table */}
           <div className="flex-1 min-w-0 space-y-3">
             {/* Pending scanned preview */}
-            {scanned.length > 0 && !activeJob && (
-              <Card className="p-4 space-y-2.5 bg-zinc-950/90 border-zinc-800">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-white">
-                    Staged {rangedInputs.length} of {scanned.length} video
-                    {scanned.length === 1 ? "" : "s"} ({formatSize(totalSelectedBytes)})
-                  </span>
+            {scanned.length > 0 && (
+              <Card className="p-4 space-y-2.5 bg-zinc-950/90 border-indigo-500/40">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-white">
+                      Files to process: {rangedInputs.length} of {scanned.length} (
+                      {formatSize(totalSelectedBytes)})
+                    </div>
+                    <div className="text-[10px] text-zinc-500">
+                      Greyed rows are outside your From/To range. Click &times; to remove a file.
+                    </div>
+                  </div>
                   <Button size="sm" variant="ghost" onClick={() => setScanned([])}>
-                    Clear
+                    <X className="w-3.5 h-3.5" /> Clear all
                   </Button>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-zinc-800/80 border border-zinc-800 rounded-xl">
-                  {rangedInputs.map((f, idx) => (
-                    <div key={f.filePath} className="px-3 py-2 flex items-center justify-between text-xs">
-                      <div className="min-w-0 flex items-center gap-2">
-                        <span className="font-mono text-[10px] text-zinc-500 w-6">#{idx + rangeStart}</span>
-                        <span className="text-zinc-200 truncate">{f.filename}</span>
+                  {scanned.map((f, idx) => {
+                    const n = idx + 1;
+                    const inRange = n >= rangeStart && n <= rangeEnd;
+                    return (
+                      <div
+                        key={f.filePath}
+                        className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs ${
+                          inRange ? "" : "opacity-40"
+                        }`}
+                        title={f.filePath}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="font-mono text-[10px] text-zinc-500 w-7">#{n}</span>
+                          <span className="text-zinc-200 truncate">{f.filename}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {f.alreadyDone && <Badge variant="success">Done before</Badge>}
+                          <span className="font-mono text-[10px] text-zinc-500">{formatSize(f.sizeBytes)}</span>
+                          <button
+                            type="button"
+                            onClick={() => removeStaged(f.filePath)}
+                            className="rounded-md p-1 text-zinc-500 hover:bg-red-950/40 hover:text-red-400 cursor-pointer"
+                            title="Remove this file"
+                            aria-label={`Remove ${f.filename}`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {f.alreadyDone && <Badge variant="success">Done before</Badge>}
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          {formatSize(f.sizeBytes)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </Card>
             )}
@@ -981,6 +1180,11 @@ export function BatchView() {
                     {(isRunning || isPaused) && (
                       <Button size="sm" variant="destructive" onClick={() => void cancelJob(activeJob.id)}>
                         <Square className="w-3.5 h-3.5" /> Cancel
+                      </Button>
+                    )}
+                    {!isRunning && (
+                      <Button size="sm" variant="ghost" onClick={closeJobView} title="Hide this job">
+                        <X className="w-3.5 h-3.5" /> Close
                       </Button>
                     )}
                     {savedJobs.length > 1 && (
@@ -1058,6 +1262,12 @@ export function BatchView() {
                       Export Now (0 re-transcribe)
                     </Button>
                   </div>
+                )}
+
+                {activeJob.items.length === 0 && (
+                  <p className="rounded-xl border border-zinc-800 px-3 py-4 text-center text-[11px] text-zinc-500">
+                    This job has no files left. Click Close, then Pick Files or Pick Folder.
+                  </p>
                 )}
 
                 {/* Item rows */}

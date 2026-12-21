@@ -2,6 +2,14 @@
 
 All notable changes to **SubtitleStudio X** are documented in this file.
 
+## [0.2.3] - 2026-12-21
+
+### What's New in v0.2.3
+- **Extract & Translate setup in 3 clear steps:** (1) check your models, with Ready / Not downloaded / No API key status and a plain explanation of what each model does; (2) pick what you want from 5 highlighted templates (English text files, English subtitles, Hinglish subtitles, Everything, 100% offline) or Custom; (3) choose files and where to save.
+- **Every setting explained:** each option in Custom and in Settings → AI now has a one-line description in plain words.
+- **Start is blocked with a clear reason** when the speech model is not downloaded, or when English is requested without a translator that can produce English, instead of silently writing Hindi into "English" files.
+- **Picked files are always listed,** even when an older job is on screen, with a × button per file and Clear all. Finished jobs can be closed.
+
 ## [0.2.2] - 2026-12-21
 
 ### What's New in v0.2.2

@@ -298,7 +298,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">ASR Model (Whisper)</span>
+                        <span className="text-zinc-300 font-medium">Speech model (Whisper)</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">The model that listens to audio in the Projects editor. Bigger = more accurate but slower. large-v3-turbo-q5_0 is the best balance for most GPUs.</span>
                         <select
                           value={draft.subtitlesAsrModel}
                           onChange={(e) => setDraft({ ...draft, subtitlesAsrModel: e.target.value })}
@@ -313,7 +314,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       </label>
 
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">Default Language Mode</span>
+                        <span className="text-zinc-300 font-medium">Default language</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">The language new projects start with. Auto-detect works for most videos.</span>
                         <select
                           value={draft.subtitlesLanguage}
                           onChange={(e) => setDraft({ ...draft, subtitlesLanguage: e.target.value })}
@@ -341,14 +343,30 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
                 {settingsTab === "batch" && (
                   <div className="space-y-4">
-                    <p className="text-xs text-zinc-400">
-                      Used by <strong className="text-zinc-200">Extract &amp; Translate</strong>. Speech recognition
-                      and text translation are separate so you can keep audio 100% local while sending only text to a fast LLM.
-                    </p>
+                    <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3 text-xs text-zinc-300 space-y-1.5">
+                      <p>
+                        Used by <strong className="text-white">Extract &amp; Translate</strong>. It works in two steps:
+                      </p>
+                      <ol className="list-decimal list-inside space-y-0.5 text-zinc-400">
+                        <li>
+                          <b className="text-zinc-200">Speech &rarr; text</b> listens to the video on your PC and writes
+                          down what is said.
+                        </li>
+                        <li>
+                          <b className="text-zinc-200">Text &rarr; text</b> turns that writing into English or Hinglish.
+                          Only text is sent, never audio.
+                        </li>
+                      </ol>
+                      <p className="text-emerald-300/90">
+                        Recommended: Local Whisper + large-v3-turbo-q5_0, then Google Gemini + gemini-2.5-flash-lite,
+                        fallback DeepSeek.
+                      </p>
+                    </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">Speech &rarr; Text (ASR) Provider</span>
+                        <span className="text-zinc-300 font-medium">Step 1 &middot; Speech &rarr; text</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">Who listens to the audio. Local Whisper runs free on your PC; cloud options upload audio.</span>
                         <select
                           value={draft.batchAsrProvider}
                           onChange={(e) => {
@@ -371,7 +389,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       </label>
 
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">ASR Model</span>
+                        <span className="text-zinc-300 font-medium">Speech model</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">Must say (Ready). If it says (Not downloaded), get it in the Model Library tab.</span>
                         {draft.batchAsrProvider === "local_whisper" ? (
                           <select
                             value={draft.batchAsrModel}
@@ -395,7 +414,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       </label>
 
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">Text &rarr; Text (Translate / Hinglish)</span>
+                        <span className="text-zinc-300 font-medium">Step 2 &middot; Translator</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">Who turns the text into English. Needs a saved API key (API Keys tab). &ldquo;Rule-based&rdquo; is offline but can only write Hinglish letters, not English.</span>
                         <select
                           value={draft.batchTextProvider}
                           onChange={(e) => {
@@ -418,7 +438,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       </label>
 
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">Text Model</span>
+                        <span className="text-zinc-300 font-medium">Translator model</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">Exact model name at that provider. For Gemini use gemini-2.5-flash-lite (cheap and fast).</span>
                         <input
                           type="text"
                           value={draft.batchTextModel}
@@ -428,7 +449,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       </label>
 
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">Fallback Text Provider (optional)</span>
+                        <span className="text-zinc-300 font-medium">Backup translator (optional)</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">Used only if the main translator fails or hits its limit. Pick a second provider with a saved key, e.g. DeepSeek.</span>
                         <select
                           value={draft.batchFallbackTextProvider ?? ""}
                           onChange={(e) => {
@@ -454,7 +476,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       </label>
 
                       <label className="space-y-1.5 text-xs">
-                        <span className="text-zinc-300 font-medium">Parallel Translation Batches</span>
+                        <span className="text-zinc-300 font-medium">Requests at the same time (1&ndash;6)</span>
+                        <span className="block text-[10.5px] leading-snug text-zinc-500">How many translation requests are sent together. Higher is faster; lower it to 1&ndash;2 if you see &ldquo;rate limit&rdquo; errors on a free key. 3 is a good default.</span>
                         <input
                           type="number"
                           min={1}
@@ -480,7 +503,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                             setDraft({ ...draft, useTranslationCache: e.target.checked })
                           }
                         />
-                        Cache translations by SHA-256 content hash (0 tokens on unchanged re-runs)
+                        Remember translations (re-running the same video costs $0)
                       </label>
                       <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
                         <input
@@ -491,7 +514,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                           }
                         />
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        Never send audio to the cloud (global privacy lock)
+                        Never upload audio (only text is ever sent to the translator)
                       </label>
                     </div>
 
