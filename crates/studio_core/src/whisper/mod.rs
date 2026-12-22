@@ -17,6 +17,6 @@ pub use models::{
     resolve_available_model, resolve_model_strict, resolve_silero_vad_model,
 };
 pub use vad::{
-    SpeechRegion, VadConfig, VadSensitivity, detect_speech_regions, pick_language_sample_windows,
-    total_speech_ms,
+    MAX_CHUNK_SECS, SpeechRegion, VadConfig, VadSensitivity, detect_speech_regions,
+    pick_language_sample_windows, plan_transcription_chunks, total_speech_ms,
 };

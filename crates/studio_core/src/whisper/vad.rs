@@ -298,9 +298,108 @@ pub fn pick_language_sample_windows(regions: &[SpeechRegion], pcm_len: usize) ->
     windows
 }
 
+/// Longest chunk handed to Whisper in one call: it must fit one 30 s decoding
+/// window, otherwise Whisper can emit a timestamp jump and silently skip speech.
+pub const MAX_CHUNK_SECS: usize = 28;
+
+/// Group VAD speech regions into chunks Whisper can decode in a single window.
+///
+/// Regions are padded by 300 ms, merged when the gap is under 1.5 s, and any
+/// span longer than [`MAX_CHUNK_SECS`] is split at its quietest 100 ms frame
+/// between 15 s and the limit. Returns `(start_sample, end_sample)` pairs.
+#[must_use]
+pub fn plan_transcription_chunks(pcm: &[f32], regions: &[SpeechRegion]) -> Vec<(usize, usize)> {
+    let sr = VAD_SAMPLE_RATE;
+    let max_len = MAX_CHUNK_SECS * sr;
+    let min_split = 15 * sr;
+    let merge_gap = sr * 3 / 2;
+    let pad = sr * 3 / 10;
+    let n = pcm.len();
+
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for r in regions {
+        let mut start = r.start_sample.saturating_sub(pad).min(n);
+        let end = (r.end_sample + pad).min(n);
+        if let Some(last) = spans.last_mut() {
+            if start <= last.1 + merge_gap {
+                last.1 = last.1.max(end);
+                continue;
+            }
+            start = start.max(last.1);
+        }
+        if end > start {
+            spans.push((start, end));
+        }
+    }
+
+    let mut chunks = Vec::new();
+    for (mut start, end) in spans {
+        while end - start > max_len {
+            let cut = quietest_point(pcm, start + min_split, start + max_len);
+            chunks.push((start, cut));
+            start = cut;
+        }
+        if end > start {
+            chunks.push((start, end));
+        }
+    }
+    chunks
+}
+
+/// Middle of the lowest-energy 100 ms frame in `[from, to)`.
+fn quietest_point(pcm: &[f32], from: usize, to: usize) -> usize {
+    let frame = VAD_SAMPLE_RATE / 10;
+    let to = to.min(pcm.len());
+    let mut best = to;
+    let mut best_energy = f32::MAX;
+    let mut i = from;
+    while i + frame <= to {
+        let energy: f32 = pcm[i..i + frame].iter().map(|x| x * x).sum();
+        if energy < best_energy {
+            best_energy = energy;
+            best = i + frame / 2;
+        }
+        i += frame / 2;
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn region(start_s: f32, end_s: f32) -> SpeechRegion {
+        let start_sample = (start_s * VAD_SAMPLE_RATE as f32) as usize;
+        let end_sample = (end_s * VAD_SAMPLE_RATE as f32) as usize;
+        SpeechRegion {
+            start_ms: (start_s * 1000.0) as i64,
+            end_ms: (end_s * 1000.0) as i64,
+            start_sample,
+            end_sample,
+        }
+    }
+
+    #[test]
+    fn long_continuous_speech_is_split_into_window_sized_chunks() {
+        let mut pcm = make_tone(300.0, 0.2, VAD_SAMPLE_RATE * 64);
+        // A quiet moment at ~20 s is the preferred cut.
+        pcm[VAD_SAMPLE_RATE * 20..VAD_SAMPLE_RATE * 20 + 4_000].fill(0.0);
+        let chunks = plan_transcription_chunks(&pcm, &[region(0.5, 63.5)]);
+        assert!(chunks.len() >= 3, "{chunks:?}");
+        assert!(chunks.iter().all(|(s, e)| e - s <= MAX_CHUNK_SECS * VAD_SAMPLE_RATE));
+        assert!(chunks.windows(2).all(|w| w[0].1 == w[1].0), "no gaps between chunks");
+        let cut_s = chunks[0].1 as f32 / VAD_SAMPLE_RATE as f32;
+        assert!((20.0..20.3).contains(&cut_s), "cut at {cut_s}");
+    }
+
+    #[test]
+    fn close_regions_merge_and_far_regions_stay_apart() {
+        let pcm = vec![0.1f32; VAD_SAMPLE_RATE * 40];
+        let chunks = plan_transcription_chunks(&pcm, &[region(1.0, 3.0), region(4.0, 6.0), region(20.0, 22.0)]);
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        assert!(chunks[0].1 >= 6 * VAD_SAMPLE_RATE);
+        assert!(chunks[1].0 < 20 * VAD_SAMPLE_RATE);
+    }
 
     fn make_tone(freq_hz: f32, amp: f32, len: usize) -> Vec<f32> {
         (0..len)

@@ -195,12 +195,17 @@ pub fn segment_transcript(
     out
 }
 
-/// Drop a cue that overlaps later cues in time and whose words are mostly
+/// Drop a cue that overlaps later cues in time and whose wording is mostly
 /// repeated by them. Whisper sometimes emits a compressed "preview" of the
 /// next few sentences squeezed into a fraction of a second, followed by the
 /// real, properly timed segments; keeping both duplicates the text.
+///
+/// Matching uses consecutive word pairs, so short common words (कि, है, ये,
+/// the, is) cannot make two different sentences look alike, and the time
+/// overlap must exceed the cue tail padding, so ordinary neighbours are kept.
 fn drop_overlapping_repeats(cues: Vec<(i64, i64, String)>) -> Vec<(i64, i64, String)> {
     const LOOKAHEAD: usize = 4;
+    const MIN_OVERLAP_MS: i64 = 250;
     let normalized: Vec<Vec<String>> = cues
         .iter()
         .map(|(_, _, t)| {
@@ -215,27 +220,27 @@ fn drop_overlapping_repeats(cues: Vec<(i64, i64, String)>) -> Vec<(i64, i64, Str
                 .collect()
         })
         .collect();
+    let bigrams = |words: &[String]| -> Vec<String> {
+        words.windows(2).map(|p| format!("{} {}", p[0], p[1])).collect()
+    };
 
     let mut keep = vec![true; cues.len()];
     for i in 0..cues.len() {
-        let words = &normalized[i];
-        if words.len() < 4 {
+        let own = bigrams(&normalized[i]);
+        if own.len() < 3 {
             continue;
         }
-        let (_, end_i, _) = &cues[i];
+        let end_i = cues[i].1;
         let later: Vec<usize> = ((i + 1)..cues.len().min(i + 1 + LOOKAHEAD))
-            .filter(|&j| keep[j])
+            .filter(|&j| keep[j] && cues[j].0 < end_i - MIN_OVERLAP_MS)
             .collect();
-        let overlaps_later = later.iter().any(|&j| cues[j].0 < *end_i);
-        if !overlaps_later {
+        if later.is_empty() {
             continue;
         }
-        let later_words: std::collections::HashSet<&str> = later
-            .iter()
-            .flat_map(|&j| normalized[j].iter().map(String::as_str))
-            .collect();
-        let repeated = words.iter().filter(|w| later_words.contains(w.as_str())).count();
-        if repeated * 10 >= words.len() * 7 {
+        let later_words: Vec<String> = later.iter().flat_map(|&j| normalized[j].clone()).collect();
+        let later_pairs: std::collections::HashSet<String> = bigrams(&later_words).into_iter().collect();
+        let repeated = own.iter().filter(|p| later_pairs.contains(*p)).count();
+        if repeated * 10 >= own.len() * 7 {
             keep[i] = false;
         }
     }
@@ -362,13 +367,26 @@ mod tests {
     fn drops_compressed_preview_that_overlaps_the_real_lines() {
         let cues = vec![
             (30_000, 38_000, "पहली लाइन यहाँ है".to_string()),
-            (38_900, 39_100, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
+            (38_900, 40_500, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
             (39_000, 41_900, "मैं ये सब आपको क्यों बता रहा हूं".to_string()),
             (42_000, 43_600, "मैं इसलिए बता रहा हूं".to_string()),
         ];
         let kept = drop_overlapping_repeats(cues);
         assert_eq!(kept.len(), 3);
         assert_eq!(kept[1].0, 39_000);
+    }
+
+    #[test]
+    fn keeps_a_different_line_that_only_shares_common_words() {
+        // Real case: this line was wrongly dropped because कि/कई/बार/ये/है recur nearby.
+        let cues = vec![
+            (43_600, 45_620, "कि कई बार उनको ये लगता है".to_string()),
+            (45_500, 47_000, "कि हम बहुत मेहनत कर रहे हैं".to_string()),
+            (47_000, 48_800, "सब कुछ ठीक ठाक कर रहे हैं".to_string()),
+            (48_800, 51_000, "फिर भी मेरे पार्टनर जो हैं खुश नहीं है".to_string()),
+            (51_100, 53_600, "तो कई बार ये भी रीजन हो सकता है".to_string()),
+        ];
+        assert_eq!(drop_overlapping_repeats(cues).len(), 5);
     }
 
     #[test]

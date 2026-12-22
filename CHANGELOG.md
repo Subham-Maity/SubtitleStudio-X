@@ -2,6 +2,12 @@
 
 All notable changes to **SubtitleStudio X** are documented in this file.
 
+## [0.2.4] - 2026-12-22
+
+### What's New in v0.2.4
+- **No more skipped speech:** Extract & Translate now sends Whisper one speech chunk at a time (at most 28 s, split at the quietest moment, grouped from the speech detector's regions). Decoding a whole video in one pass let Whisper jump its timestamp inside a 30 s window and silently drop up to ~26 s of speech; on a 64 s test reel almost half the content was missing.
+- **Repeat filter no longer drops real lines:** duplicate detection now compares consecutive word pairs instead of single words, and needs a real time overlap beyond the cue padding, so common words like कि / है / ये can't make two different lines look identical.
+
 ## [0.2.3] - 2026-12-21
 
 ### What's New in v0.2.3

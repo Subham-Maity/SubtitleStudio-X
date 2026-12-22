@@ -30,7 +30,7 @@ use crate::queue::InferenceScheduler;
 use crate::whisper::{
     AudioExtractOptions, TranscribedSegment, TranscriptionOptions, VadConfig, WhisperEngine,
     detect_speech_regions, extract_audio_wav_16k_opts, pick_language_sample_windows,
-    read_wav_pcm16_mono_f32, resolve_model_strict, total_speech_ms,
+    plan_transcription_chunks, read_wav_pcm16_mono_f32, resolve_model_strict, total_speech_ms,
 };
 
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "mkv", "avi", "webm", "flv", "wmv", "m4v"];
@@ -869,6 +869,7 @@ impl JobManager {
                 let cb_job_id = job_id.to_string();
                 let cb_emitter = Arc::clone(emitter);
                 let last_emit_pct = Arc::new(Mutex::new(0u8));
+                let chunks = plan_transcription_chunks(&pcm, &regions);
 
                 let trans = tokio::task::spawn_blocking({
                     let w = Arc::clone(&self.whisper);
@@ -876,7 +877,7 @@ impl JobManager {
                     let p = Arc::clone(&pcm);
                     let cancel_cb = cancel.clone();
                     move || {
-                        w.transcribe_with_options(&mp, &p, &opts, cancel_cb, move |seg_pct, _| {
+                        w.transcribe_chunked(&mp, &p, &chunks, &opts, cancel_cb, move |seg_pct, _| {
                             let should_emit = last_emit_pct
                                 .lock()
                                 .map(|mut prev| {

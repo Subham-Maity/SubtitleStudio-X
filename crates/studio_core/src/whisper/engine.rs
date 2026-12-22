@@ -705,6 +705,78 @@ impl WhisperEngine {
             model_used,
         })
     }
+
+    /// Transcribe speech chunk by chunk (see `vad::plan_transcription_chunks`).
+    ///
+    /// Feeding a whole video to Whisper lets it emit a timestamp jump inside a
+    /// 30 s window and silently drop the speech in between. Decoding each
+    /// window-sized chunk separately, with its own time offset, prevents that.
+    /// Progress is reported across all chunks.
+    pub fn transcribe_chunked<F>(
+        &self,
+        model_path: &Path,
+        pcm_f32: &[f32],
+        chunks: &[(usize, usize)],
+        opts: &TranscriptionOptions,
+        cancel: CancellationToken,
+        on_segment: F,
+    ) -> Result<TranscriptionResult, CoreError>
+    where
+        F: Fn(u8, String) + Send + Sync + 'static,
+    {
+        let chunks: Vec<(usize, usize)> = chunks
+            .iter()
+            .map(|&(s, e)| (s.min(pcm_f32.len()), e.min(pcm_f32.len())))
+            .filter(|(s, e)| e > s)
+            .collect();
+        if chunks.is_empty() {
+            return self.transcribe_with_options(model_path, pcm_f32, opts, cancel, on_segment);
+        }
+
+        let callback = Arc::new(on_segment);
+        let total_samples: usize = chunks.iter().map(|(s, e)| e - s).sum::<usize>().max(1);
+        let mut done_samples = 0usize;
+        let mut merged: Option<TranscriptionResult> = None;
+
+        for (start, end) in chunks {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+            let mut chunk_opts = opts.clone();
+            chunk_opts.time_offset_ms = opts.time_offset_ms + (start as i64 * 1000) / 16_000;
+
+            let base = done_samples;
+            let len = end - start;
+            let cb = Arc::clone(&callback);
+            let part = self.transcribe_with_options(
+                model_path,
+                &pcm_f32[start..end],
+                &chunk_opts,
+                cancel.clone(),
+                move |pct, msg| {
+                    let overall = (base as f64 + len as f64 * f64::from(pct) / 100.0) / total_samples as f64;
+                    cb((overall * 100.0).clamp(1.0, 99.0) as u8, msg);
+                },
+            )?;
+            done_samples += len;
+
+            match merged.as_mut() {
+                None => merged = Some(part),
+                Some(all) => {
+                    all.words.extend(part.words);
+                    all.segments.extend(part.segments);
+                    if !part.text.is_empty() {
+                        if !all.text.is_empty() {
+                            all.text.push(' ');
+                        }
+                        all.text.push_str(&part.text);
+                    }
+                }
+            }
+        }
+
+        merged.ok_or_else(|| CoreError::Process("no speech chunks to transcribe".to_string()))
+    }
 }
 
 fn extract_words_from_segment(
